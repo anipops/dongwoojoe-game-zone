@@ -186,9 +186,17 @@ const PREVIEW_DURATION = 6.0; // 게임 시작 전 3D 지형 파악(정찰) 기�
 const POWER_MODE_DURATION = 6.5; // 금괴 획득 시 빨간 팩맨 파워 모드 지속 시간 (초)
 const POWER_WARN_TIME = 1.8; // 파워 모드 종료 직전 깜빡임 경고 구간 (초)
 const POWER_SPEED_MULT = 1.42; // 파워 모드 플레이어 이동 속도 부스트 배율 (+42%)
-const GUARD_PATROL_SPEED = 2.65; // 일반 상태 가드 미로 순찰 속도 (칸/초)
-const GUARD_FLEE_SPEED = 2.2; // 파워 모드 중 겁먹고 도망치는 가드 속도 (칸/초)
-const GUARD_RESPAWN_TIME = 6.0; // 먹힌 가드가 스폰 지점에 재등장하기까지의 시간 (초)
+const GUARD_PATROL_SPEED = 2.65; // 일반 상태 가드 미로 추격·순찰 속도 (칸/초)
+const GUARD_CLIMB_SPEED = 2.45; // 가드 사다리 등반/하강 속도 (칸/초)
+const GUARD_FALL_SPEED = 6.4; // 가드 구멍·공중 낙하 속도 (칸/초)
+const GUARD_FLEE_SPEED = 2.2; // 1층 파워 모드 중 겁먹고 도망치는 가드 속도 (칸/초)
+const GUARD_TRAP_TIME = 3.2; // 벽돌 구멍에 갇혀 있는 포획 시간 (초)
+const GUARD_CLIMB_OUT_SPEED = 2.6; // 구멍 탈출 기어오르기 속도 (칸/초)
+const GUARD_RESPAWN_TIME = 6.0; // 1층 파워 모드로 먹힌 가드 재등장 시간 (초)
+const GUARD_CRUSH_RESPAWN_TIME = 2.4; // 벽돌 압사 처치 후 상층 텔레포트 리스폰 대기 시간 (초)
+const GUARD_BFS_INTERVAL = 0.18; // 3D 역방향 BFS 거리 필드 갱신 주기 (초)
+const GUARD_STUCK_TIMEOUT = 0.65; // 무정체 안전망: 0.65초 정체 감지 시 즉시 탈출 복구
+const GUARD_CRUSH_SCORE = 150; // 벽돌 구멍 복원 압사 처치 보너스 점수
 
 /** 3D 정수 좌표를 Map 키 문자열로 변환 */
 function voxelKey(x, y, z) {
@@ -580,6 +588,13 @@ class Cube3DWorldEngine {
     this.activeLasers = [];
     this.particles = [];
 
+    // 3단계: 3D 역방향 멀티-소스 BFS 거리 필드 & 가드 압사 통계
+    this.guardDistField = null;
+    this.guardBfsTimer = 0;
+    this.guardBfsDirty = true;
+    this.lastBfsPlayerKey = '';
+    this.crushedGuardsCount = 0;
+
     // 레트로 아케이드 미니게임 오버레이 관리자 (인베이더 / 갤럭시 / 테트리스)
     this.arcade = new RetroArcadeManager();
 
@@ -682,10 +697,20 @@ class Cube3DWorldEngine {
           powerTimer: Number(this.powerTimer.toFixed(2)),
           powerCombo: this.powerCombo,
           eatenGuardsCount: this.eatenGuardsCount,
+          crushedGuardsCount: this.crushedGuardsCount,
+          trappedGuardsCount: this.guardRecords.filter((g) => !g.eaten && g.state === 'TRAPPED').length,
           dugHoleCount: this.dugHoles.size,
           score: this.score,
           lives: this.lives,
-          guardCount: this.guardRecords.filter((g) => !g.eaten).length
+          guardCount: this.guardRecords.filter((g) => !g.eaten).length,
+          guards: this.guardRecords.map((g) => ({
+            x: Number(g.x.toFixed(2)),
+            y: Number(g.y.toFixed(2)),
+            z: Number(g.z.toFixed(2)),
+            state: g.state,
+            eaten: g.eaten,
+            carryingGold: Boolean(g.carryingGold)
+          }))
         };
       },
       rotateStep: (delta) => this.rotateCameraByStep(delta),
@@ -1248,6 +1273,11 @@ class Cube3DWorldEngine {
     this.hiddenBoxes = [];
     this.warpBeams = [];
     this.guardRecords = [];
+    this.guardDistField = null;
+    this.guardBfsTimer = 0;
+    this.guardBfsDirty = true;
+    this.lastBfsPlayerKey = '';
+    this.crushedGuardsCount = 0;
     this.escapeEntries = [];
     this.activeLasers = [];
     this.particles = [];
@@ -1308,12 +1338,16 @@ class Cube3DWorldEngine {
         x: g.x,
         y: g.y,
         z: g.z,
+        originX: g.x,
+        originY: g.y,
+        originZ: g.z,
         group,
         gem,
         halo,
         baseY: pos.y,
         phase: (g.x + g.z) * 0.7,
-        collected: false
+        collected: false,
+        carriedBy: null
       });
     }
 
@@ -1356,12 +1390,20 @@ class Cube3DWorldEngine {
     this._createWasdGuideSprites();
     this._updateDigPreview();
 
-    // 4-5. 3D 가드 생성 (팩맨 스타일 미로 순찰 · 파워 모드 도주 · 먹기 처치 및 리스폰 지원)
+    // 4-5. 3D 가드 생성 (3단계: 3D 역방향 BFS 층간 추격 · 구멍 포획/머리 위 건너기/압사 리스폰 · 금괴 휴대)
     for (let i = 0; i < this.levelData.guardSpawns.length; i += 1) {
       const gs = this.levelData.guardSpawns[i];
       const rig = this._createRunnerMesh(true);
       const gWorld = this._gridToWorld(gs.x, gs.y, gs.z);
       rig.root.position.copy(gWorld);
+
+      // 가드가 금괴를 훔쳐 들고 다닐 때 머리 위에 표시되는 미니 황금 보석
+      const carryGem = new THREE.Mesh(this.geo.goldGem, this.mat.gold);
+      carryGem.scale.setScalar(0.52);
+      carryGem.position.set(0, 0.72, 0);
+      carryGem.visible = false;
+      rig.root.add(carryGem);
+
       this.worldGroup.add(rig.root);
 
       const ring = new THREE.Mesh(this.geo.dropRing, this.mat.dropRingGuard);
@@ -1369,6 +1411,7 @@ class Cube3DWorldEngine {
       this.worldGroup.add(ring);
 
       this.guardRecords.push({
+        id: i,
         x: gs.x,
         y: gs.y,
         z: gs.z,
@@ -1376,8 +1419,23 @@ class Cube3DWorldEngine {
         spawnY: gs.y,
         spawnZ: gs.z,
         dir: CARDINAL_DIRS[i % 4],
+        state: 'CHASE', // CHASE | FALL | TRAPPED | CLIMB_OUT | RESPAWN
         eaten: false,
+        respawnMode: 'SPAWN', // SPAWN (1층 파워 먹힘) | TOP (벽돌 압사 후 상층 리스폰)
         respawnTimer: 0,
+        trappedHoleKey: null,
+        trapTimer: 0,
+        climbOutStage: 0,
+        climbOutTarget: null,
+        moveTarget: null,
+        stuckTimer: 0,
+        lastProgressX: gs.x,
+        lastProgressY: gs.y,
+        lastProgressZ: gs.z,
+        carryingGold: null,
+        goldPickupCooldown: 1.5,
+        goldStepsHeld: 0,
+        carryGem,
         animTime: i * 1.2,
         group: rig.root,
         parts: rig.parts,
@@ -1386,6 +1444,7 @@ class Cube3DWorldEngine {
         phase: i * 1.4
       });
     }
+    this._rebuildGuardDistField();
 
     // 카메라 중심 및 정찰(Preview) 외부 조망 초기화
     this.baseCameraTarget.set(0, (height - 1) * 0.42, 0);
@@ -1783,15 +1842,33 @@ class Cube3DWorldEngine {
     return this.levelData.grid[y][z][x];
   }
 
-  /** 이동·낙하 시 통과할 수 없는 고체 블록인지 판정 (파인 벽돌은 빈 공간!) */
-  _isSolidForMovement(x, y, z) {
+  /** 지정된 복셀 좌표(x, y, z)에 벽돌 구멍에 갇힌 가드(TRAPPED)가 있는지 확인 */
+  _hasTrappedGuardAt(x, y, z, excludeGuard = null) {
+    for (const gr of this.guardRecords) {
+      if (gr === excludeGuard || gr.eaten || gr.state !== 'TRAPPED') continue;
+      if (Math.round(gr.x) === x && Math.round(gr.y) === y && Math.round(gr.z) === z) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 이동·낙하 시 통과할 수 없는 고체 블록인지 판정
+   * - 파인 벽돌 구멍은 빈 공간이지만, 그 안에 가드(TRAPPED)가 갇혀 있으면
+   *   플레이어와 다른 가드가 머리 위를 밟고 건널 수 있도록 고체 발판(true)으로 취급합니다!
+   */
+  _isSolidForMovement(x, y, z, ignoreTrappedGuards = false) {
     if (x < 0 || x >= this.levelData.width || z < 0 || z >= this.levelData.depth || y < 0) {
       return true;
     }
     if (y >= this.levelData.height) return false;
     const t = this.levelData.grid[y][z][x];
     if (t === TILE3D.SOLID) return true;
-    if (t === TILE3D.BRICK) return !this._isDugHole(x, y, z);
+    if (t === TILE3D.BRICK) {
+      if (!this._isDugHole(x, y, z)) return true;
+      return !ignoreTrappedGuards && this._hasTrappedGuardAt(x, y, z);
+    }
     return false;
   }
 
@@ -1966,6 +2043,7 @@ class Cube3DWorldEngine {
       brickRec,
       holeFrame
     });
+    this.guardBfsDirty = true;
 
     // 레이저 빔 & 블록 파편 3D 이펙트 + 신스 사운드
     this._spawnDigLaserVfx(tx, ty, tz);
@@ -2089,8 +2167,38 @@ class Cube3DWorldEngine {
       rec.outline.material = this.mat.brickEdge;
 
       window.GameAudio?.playBrickRestore?.();
+      this.guardBfsDirty = true;
 
-      // 압사 판정: 플레이어 중심이 복원된 벽돌 안에 갇혀 있으면 압사!
+      // 1) 가드 압사 판정: 복원되는 벽돌 구멍 안에 갇혀 있던 가드는 압사 처치 후 상층 리스폰!
+      for (const gr of this.guardRecords) {
+        if (gr.eaten) continue;
+        const inThisHole =
+          (gr.state === 'TRAPPED' && gr.trappedHoleKey === key) ||
+          (Math.round(gr.x) === hole.x && Math.round(gr.y) === hole.y && Math.round(gr.z) === hole.z);
+        if (inThisHole) {
+          if (gr.carryingGold) {
+            this._dropGuardGold(gr, hole.x, hole.y + 1, hole.z);
+          }
+          const crushPos = this._gridToWorld(hole.x, hole.y, hole.z);
+          gr.eaten = true;
+          gr.state = 'RESPAWN';
+          gr.respawnMode = 'TOP';
+          gr.respawnTimer = GUARD_CRUSH_RESPAWN_TIME;
+          gr.trappedHoleKey = null;
+          gr.moveTarget = null;
+          gr.group.visible = false;
+          gr.ring.visible = false;
+
+          this.score += GUARD_CRUSH_SCORE;
+          this.crushedGuardsCount += 1;
+          this._spawnParticles(crushPos, this.mat.particlePowerRed, 14);
+          window.GameAudio?.playGuardCrush?.();
+          this._syncHUD();
+          this.showBanner(`💥 가드 벽돌 압사 처치! (+${GUARD_CRUSH_SCORE}점 · 상층 리스폰 예정)`);
+        }
+      }
+
+      // 2) 플레이어 압사 판정: 플레이어 중심이 복원된 벽돌 안에 갇혀 있으면 압사!
       const px = Math.round(this.player.x);
       const py = Math.round(this.player.y);
       const pz = Math.round(this.player.z);
@@ -2485,7 +2593,7 @@ class Cube3DWorldEngine {
   /** 3D 금괴 수집 체크 */
   _checkGoldCollection() {
     for (const item of this.goldItems) {
-      if (item.collected) continue;
+      if (item.collected || item.carriedBy) continue;
       const dist = Math.hypot(
         this.player.x - item.x,
         this.player.y - item.y,
@@ -2602,125 +2710,611 @@ class Cube3DWorldEngine {
   }
 
   /**
-   * 팩맨 스타일 미로 가드 순찰 · 파워 모드 공포 도주 · 접촉 먹기(처치) 및 리스폰
+  /**
+   * 3단계 핵심: 가드가 특정 복셀(x, y, z)에서 중력에 의해 추락하지 않고 지지되는지 판정
+   * - 발밑이 고체(또는 구멍에 갇힌 다른 가드의 머리 위), 현재 칸/발밑이 사다리, 현재 칸이 로프
+   */
+  _isGuardSupportedAt(x, y, z, excludeGuard = null) {
+    if (this._isClimbableLadder(x, y, z)) return true;
+    if (this._isClimbableLadder(x, y - 1, z)) return true;
+    if (this._isRope(x, y, z)) return true;
+    if (this._isSolidForMovement(x, y - 1, z, true)) return true;
+    if (this._hasTrappedGuardAt(x, y - 1, z, excludeGuard)) return true;
+    return false;
+  }
+
+  /**
+   * 3단계 핵심: 3D 역방향 멀티-소스 BFS 최단 거리 필드 재계산 (W × H × D)
+   * - 플레이어 현재 위치(공중 낙하 중이면 착지 지점 포함)에서 출발해
+   *   4방향 수평 이동 + 사다리 상·하 + 3D 로프 + 중력 낙하 간선을 역추적합니다.
+   * - 1층~4층 사다리·로프·낙하를 모두 관통하는 3D 최단 추격 경로를 <0.3ms 만에 계산합니다.
+   */
+  _rebuildGuardDistField() {
+    if (!this.levelData) return;
+    const { width, height, depth } = this.levelData;
+    const total = width * height * depth;
+    if (!this.guardDistField || this.guardDistField.length !== total) {
+      this.guardDistField = new Int16Array(total);
+    }
+    const dist = this.guardDistField;
+    dist.fill(-1);
+
+    const idxOf = (x, y, z) => (y * depth + z) * width + x;
+    const queue = new Int32Array(total);
+    let head = 0;
+    let tail = 0;
+
+    const enqueueSeed = (x, y, z) => {
+      if (!this._inBounds(x, y, z)) return;
+      const id = idxOf(x, y, z);
+      if (dist[id] !== -1) return;
+      dist[id] = 0;
+      queue[tail++] = id;
+    };
+
+    const px = THREE.MathUtils.clamp(Math.round(this.player.x), 0, width - 1);
+    const py = THREE.MathUtils.clamp(Math.round(this.player.y), 0, height - 1);
+    const pz = THREE.MathUtils.clamp(Math.round(this.player.z), 0, depth - 1);
+    enqueueSeed(px, py, pz);
+
+    // 플레이어가 공중에 떠 있다면 바로 아래 착지 지점도 멀티-소스 시드로 추가
+    let landY = py;
+    while (landY > 1 && !this._isGuardSupportedAt(px, landY, pz)) {
+      landY -= 1;
+    }
+    enqueueSeed(px, landY, pz);
+
+    const canTraverseRope = (x, y, z, dx, dz) => {
+      const t = this._getRawTile(x, y, z);
+      if (t === TILE3D.ROPE_X) return dx !== 0 && dz === 0;
+      if (t === TILE3D.ROPE_Z) return dz !== 0 && dx === 0;
+      return true;
+    };
+
+    while (head < tail) {
+      const curId = queue[head++];
+      const curDist = dist[curId];
+      const vx = curId % width;
+      const rem = (curId - vx) / width;
+      const vz = rem % depth;
+      const vy = (rem - vz) / depth;
+
+      // 1) 위 칸 u = (vx, vy+1, vz)에서 v로 하강/낙하할 수 있는가?
+      if (vy + 1 < height) {
+        const uy = vy + 1;
+        const uId = idxOf(vx, uy, vz);
+        if (dist[uId] === -1 && !this._isSolidForMovement(vx, uy, vz, true)) {
+          const uSupported = this._isGuardSupportedAt(vx, uy, vz);
+          const canDescend =
+            !uSupported ||
+            this._isClimbableLadder(vx, uy, vz) ||
+            this._isClimbableLadder(vx, vy, vz) ||
+            this._isRope(vx, uy, vz);
+          if (canDescend) {
+            dist[uId] = curDist + 1;
+            queue[tail++] = uId;
+          }
+        }
+      }
+
+      // 2) 아래 칸 u = (vx, vy-1, vz)에서 v로 사다리 등반할 수 있는가?
+      if (vy - 1 >= 0) {
+        const uy = vy - 1;
+        const uId = idxOf(vx, uy, vz);
+        if (
+          dist[uId] === -1 &&
+          !this._isSolidForMovement(vx, uy, vz, true) &&
+          this._isClimbableLadder(vx, uy, vz)
+        ) {
+          dist[uId] = curDist + 1;
+          queue[tail++] = uId;
+        }
+      }
+
+      // 3) 수평 4방향 u = (vx - dx, vy, vz - dz)에서 v로 걸어갈 수 있는가?
+      for (const d of CARDINAL_DIRS) {
+        const ux = vx - d.dx;
+        const uz = vz - d.dz;
+        if (!this._inBounds(ux, vy, uz)) continue;
+        const uId = idxOf(ux, vy, uz);
+        if (dist[uId] !== -1) continue;
+        if (this._isSolidForMovement(ux, vy, uz, true)) continue;
+        // 정통 로드러너 함정 유인: 파인 벽돌 구멍 위도 가드 시야에선 건널 수 있는 길로 취급해 구멍에 빠지게 유도!
+        const uSupportedForBfs =
+          this._isGuardSupportedAt(ux, vy, uz) || this._isDugHole(ux, vy - 1, uz);
+        if (!uSupportedForBfs) continue;
+        if (this._isRope(ux, vy, uz) && !canTraverseRope(ux, vy, uz, d.dx, d.dz)) continue;
+        dist[uId] = curDist + 1;
+        queue[tail++] = uId;
+      }
+    }
+
+    this.guardBfsDirty = false;
+    this.guardBfsTimer = GUARD_BFS_INTERVAL;
+    this.lastBfsPlayerKey = `${px},${py},${pz}`;
+  }
+
+  /** BFS 거리 조회 헬퍼 (도달 불가 시 Infinity 반환) */
+  _getGuardBfsDist(x, y, z) {
+    if (!this.guardDistField || !this._inBounds(x, y, z)) return Infinity;
+    const { width, depth } = this.levelData;
+    const d = this.guardDistField[(y * depth + z) * width + x];
+    return d >= 0 ? d : Infinity;
+  }
+
+  /** 가드가 현재 셀(gx, gy, gz)에서 이동 가능한 합법 3D 출구 목록 계산 */
+  _getGuardLegalMoves(gr, gx, gy, gz) {
+    const moves = [];
+    const onLadder = this._isClimbableLadder(gx, gy, gz);
+    const ladderBelow = this._isClimbableLadder(gx, gy - 1, gz);
+    const onRope = this._isRope(gx, gy, gz);
+    const curTile = this._getRawTile(gx, gy, gz);
+
+    // 1) 수평 4방향 (벽돌·기반암만 차단, 파인 구멍 위는 밟고 진입해 포획 가능!)
+    for (const d of CARDINAL_DIRS) {
+      if (onRope) {
+        if (curTile === TILE3D.ROPE_X && d.dz !== 0) continue;
+        if (curTile === TILE3D.ROPE_Z && d.dx !== 0) continue;
+      }
+      const nx = gx + d.dx;
+      const nz = gz + d.dz;
+      if (!this._inBounds(nx, gy, nz)) continue;
+      if (this._isSolidForMovement(nx, gy, nz)) continue;
+      moves.push({ x: nx, y: gy, z: nz, dx: d.dx, dy: 0, dz: d.dz, kind: onRope ? 'ROPE' : 'WALK', dir: d });
+    }
+
+    // 2) 사다리 위로 오르기 (Game 01 무정체 사다리 원칙: 최상단 y+1 데크까지 완전 등반)
+    if (onLadder && gy + 1 < this.levelData.height && !this._isSolidForMovement(gx, gy + 1, gz)) {
+      moves.push({ x: gx, y: gy + 1, z: gz, dx: 0, dy: 1, dz: 0, kind: 'CLIMB_UP', dir: gr.dir });
+    }
+
+    // 3) 사다리 아래로 내리기 또는 로프에서 낙하
+    if (gy - 1 >= 0 && !this._isSolidForMovement(gx, gy - 1, gz)) {
+      if (onLadder || ladderBelow || onRope) {
+        moves.push({
+          x: gx,
+          y: gy - 1,
+          z: gz,
+          dx: 0,
+          dy: -1,
+          dz: 0,
+          kind: onLadder || ladderBelow ? 'CLIMB_DOWN' : 'DROP',
+          dir: gr.dir
+        });
+      }
+    }
+
+    return moves;
+  }
+
+  /** 가드가 미획득 금괴 칸을 지나갈 때 확률적으로 금괴 1개 휴대 */
+  _tryGuardPickupGold(gr, gx, gy, gz) {
+    if (gr.carryingGold || gr.goldPickupCooldown > 0) return;
+    for (const g of this.goldItems) {
+      if (g.collected || g.carriedBy) continue;
+      if (g.x === gx && g.y === gy && g.z === gz) {
+        if (Math.random() < 0.55) {
+          g.carriedBy = gr;
+          g.group.visible = false;
+          gr.carryingGold = g;
+          gr.goldStepsHeld = 0;
+          if (gr.carryGem) gr.carryGem.visible = true;
+          this.showBanner('⚠️ 가드가 금괴를 훔쳐 달아납니다! 구멍에 가둬 되찾으세요!');
+        } else {
+          gr.goldPickupCooldown = 2.0;
+        }
+        return;
+      }
+    }
+  }
+
+  /** 가드가 들고 있던 금괴를 지정 안전 칸(또는 인접 빈 바닥)에 드롭 (영구 분실 0%) */
+  _dropGuardGold(gr, prefX, prefY, prefZ) {
+    const g = gr.carryingGold;
+    if (!g) return;
+
+    const candidates = [
+      { x: prefX, y: prefY, z: prefZ },
+      { x: prefX + 1, y: prefY, z: prefZ },
+      { x: prefX - 1, y: prefY, z: prefZ },
+      { x: prefX, y: prefY, z: prefZ + 1 },
+      { x: prefX, y: prefY, z: prefZ - 1 },
+      { x: g.originX, y: g.originY, z: g.originZ }
+    ];
+
+    let chosen = { x: g.originX, y: g.originY, z: g.originZ };
+    for (const c of candidates) {
+      if (!this._inBounds(c.x, c.y, c.z)) continue;
+      if (this._isSolidForMovement(c.x, c.y, c.z, true)) continue;
+      if (this._isDugHole(c.x, c.y, c.z)) continue;
+      chosen = c;
+      break;
+    }
+
+    const pos = this._gridToWorld(chosen.x, chosen.y, chosen.z);
+    g.x = chosen.x;
+    g.y = chosen.y;
+    g.z = chosen.z;
+    g.baseY = pos.y;
+    g.group.position.copy(pos);
+    g.group.visible = true;
+    g.carriedBy = null;
+
+    gr.carryingGold = null;
+    gr.goldPickupCooldown = 4.5;
+    gr.goldStepsHeld = 0;
+    if (gr.carryGem) gr.carryGem.visible = false;
+    window.GameAudio?.playGuardDropGold?.();
+  }
+
+  /** 벽돌 압사 처치 후 피라미드 상층(위층부터 검색)의 안전한 빈 발판 좌표 찾기 */
+  _findTopRespawnSpot(gr) {
+    const { width, height, depth } = this.levelData;
+    const p = this.player;
+    const candidates = [];
+
+    for (let y = height - 1; y >= 1; y -= 1) {
+      for (let z = 0; z < depth; z += 1) {
+        for (let x = 0; x < width; x += 1) {
+          if (this._isSolidForMovement(x, y, z, true)) continue;
+          if (this._isDugHole(x, y, z)) continue;
+          if (!this._isSolidForMovement(x, y - 1, z, true)) continue;
+          const distP = Math.hypot(x - p.x, z - p.z) + Math.abs(y - p.y) * 1.5;
+          if (distP >= 3.2) {
+            candidates.push({ x, y, z });
+          }
+        }
+      }
+      if (candidates.length > 0) {
+        return candidates[Math.floor(Math.random() * candidates.length)];
+      }
+    }
+    return { x: gr.spawnX, y: gr.spawnY, z: gr.spawnZ };
+  }
+
+  /**
+   * 3단계: 3D 역방향 BFS 층간 추격 + 구멍 포획/머리 위 건너기/기어오르기/압사 리스폰
+   * (1층 빨간 파워 모드 중에는 1층 가드 공포 도주 & 먹기 콤보 완벽 호환!)
    */
   _updateGuards(dt) {
     const p = this.player;
     const isPower = this.powerTimer > 0;
-    const guardSpeed = isPower ? GUARD_FLEE_SPEED : GUARD_PATROL_SPEED;
+
+    // 3D 역방향 BFS 주기적 / 이벤트성 갱신
+    const curPKey = `${Math.round(p.x)},${Math.round(p.y)},${Math.round(p.z)}`;
+    this.guardBfsTimer -= dt;
+    if (this.guardBfsDirty || this.guardBfsTimer <= 0 || curPKey !== this.lastBfsPlayerKey) {
+      this._rebuildGuardDistField();
+    }
 
     for (const gr of this.guardRecords) {
-      const is1FGuard = Math.round(gr.y) === 1;
-      const guardPowerVuln = isPower && is1FGuard && this.currentFloorIndex === 0;
-      const curGuardSpeed = guardPowerVuln ? GUARD_FLEE_SPEED : GUARD_PATROL_SPEED;
+      if (gr.goldPickupCooldown > 0) {
+        gr.goldPickupCooldown = Math.max(0, gr.goldPickupCooldown - dt);
+      }
 
-      // 먹힌 가드 리스폰 카운트다운
+      // 1) 먹힘(1층 파워) 또는 압사(2층+ 벽돌) 후 리스폰 카운트다운
       if (gr.eaten) {
         gr.respawnTimer -= dt;
         if (gr.respawnTimer <= 0) {
+          const spot =
+            gr.respawnMode === 'TOP'
+              ? this._findTopRespawnSpot(gr)
+              : { x: gr.spawnX, y: gr.spawnY, z: gr.spawnZ };
           gr.eaten = false;
-          gr.x = gr.spawnX;
-          gr.y = gr.spawnY;
-          gr.z = gr.spawnZ;
+          gr.state = 'CHASE';
+          gr.x = spot.x;
+          gr.y = spot.y;
+          gr.z = spot.z;
+          gr.moveTarget = null;
+          gr.trappedHoleKey = null;
+          gr.stuckTimer = 0;
+          gr.lastProgressX = spot.x;
+          gr.lastProgressY = spot.y;
+          gr.lastProgressZ = spot.z;
           gr.group.visible = true;
           gr.ring.visible = true;
-          gr.group.position.copy(this._gridToWorld(gr.x, gr.y, gr.z));
+          const rWorld = this._gridToWorld(gr.x, gr.y, gr.z);
+          gr.group.position.copy(rWorld);
           this._placeDropRing(gr.ring, gr.x, gr.y, gr.z);
+          this._spawnParticles(rWorld, this.mat.particleGold, 10);
           window.GameAudio?.playGuardRespawn?.();
           this._syncHUD();
         }
         continue;
       }
 
+      const is1FGuard = Math.round(gr.y) === 1;
+      const guardPowerVuln = isPower && is1FGuard && this.currentFloorIndex === 0;
+      const curGuardSpeed = guardPowerVuln ? GUARD_FLEE_SPEED : GUARD_PATROL_SPEED;
+
       const gx = Math.round(gr.x);
       const gy = Math.round(gr.y);
       const gz = Math.round(gr.z);
 
-      // 셀 중심 부근에서 다음 진행 방향 선택 (팩맨 유령 스타일: 벽 회피 + 파워 모드 시 도주!)
-      const nearCenter = Math.abs(gr.x - gx) < 0.08 && Math.abs(gr.z - gz) < 0.08;
-      if (nearCenter) {
-        const validDirs = CARDINAL_DIRS.filter((d) => {
-          const nx = gx + d.dx;
-          const nz = gz + d.dz;
-          if (!this._inBounds(nx, gy, nz)) return false;
-          if (this._isSolidForMovement(nx, gy, nz)) return false;
-          // 낭떠러지로 떨어지지 않도록 바닥이나 사다리가 지지되는 칸만 순찰
-          return (
-            this._isSolidForMovement(nx, gy - 1, nz) ||
-            this._isClimbableLadder(nx, gy - 1, nz) ||
-            this._isClimbableLadder(nx, gy, nz)
-          );
-        });
+      // 2) 구멍 포획(TRAPPED) 상태: 구멍 안에서 발버둥 대기 -> 시간 만료 시 기어오르기 시작!
+      if (gr.state === 'TRAPPED') {
+        const hole = gr.trappedHoleKey ? this.dugHoles.get(gr.trappedHoleKey) : null;
+        if (!hole) {
+          gr.state = 'CHASE';
+          gr.trappedHoleKey = null;
+          gr.ring.visible = true;
+        } else {
+          gr.x = moveTowards(gr.x, hole.x, ALIGN_SPEED * dt);
+          gr.y = moveTowards(gr.y, hole.y, ALIGN_SPEED * dt);
+          gr.z = moveTowards(gr.z, hole.z, ALIGN_SPEED * dt);
+          gr.trapTimer -= dt;
+          gr.animTime += dt * 16;
 
-        if (validDirs.length > 0) {
-          // 막다른 길이 아니면 급유턴 방지
-          const nonReverse = validDirs.filter(
-            (d) => !(d.dx === -gr.dir.dx && d.dz === -gr.dir.dz)
-          );
-          const candidates = nonReverse.length > 0 ? nonReverse : validDirs;
+          const gWorld = this._gridToWorld(gr.x, gr.y, gr.z);
+          gr.group.position.copy(gWorld);
+          gr.group.position.x += Math.sin(gr.animTime * 2.1) * 0.045;
+          gr.parts.leftArm.rotation.x = -2.4 + Math.sin(gr.animTime) * 0.35;
+          gr.parts.rightArm.rotation.x = -2.4 - Math.sin(gr.animTime) * 0.35;
+          gr.parts.leftLeg.rotation.x = 0.25;
+          gr.parts.rightLeg.rotation.x = -0.25;
+          gr.ring.visible = false;
 
-          if (guardPowerVuln && Math.abs(p.y - gr.y) < 1.5) {
-            // 1층 파워 모드: 플레이어로부터 최대한 멀어지는 방향 선택 (공포 도주!)
-            candidates.sort((a, b) => {
-              const distA = Math.hypot(gx + a.dx - p.x, gz + a.dz - p.z);
-              const distB = Math.hypot(gx + b.dx - p.x, gz + b.dz - p.z);
-              return distB - distA;
+          if (gr.trapTimer <= 0) {
+            gr.state = 'CLIMB_OUT';
+            gr.climbOutStage = 0;
+            const exitY = hole.y + 1;
+            const exitChoices = CARDINAL_DIRS.filter((d) => {
+              const ex = hole.x + d.dx;
+              const ez = hole.z + d.dz;
+              return this._inBounds(ex, exitY, ez) && !this._isSolidForMovement(ex, exitY, ez);
             });
-            gr.dir = candidates[0];
-          } else if (Math.abs(p.y - gr.y) < 1.5 && Math.hypot(gr.x - p.x, gr.z - p.z) < 7.5) {
-            // 일반 모드 + 같은 층 근거리: 플레이어 쪽으로 가볍게 접근
-            candidates.sort((a, b) => {
-              const distA = Math.hypot(gx + a.dx - p.x, gz + a.dz - p.z);
-              const distB = Math.hypot(gx + b.dx - p.x, gz + b.dz - p.z);
-              return distA - distB;
+            exitChoices.sort((a, b) => {
+              const da = Math.hypot(hole.x + a.dx - p.x, hole.z + a.dz - p.z);
+              const db = Math.hypot(hole.x + b.dx - p.x, hole.z + b.dz - p.z);
+              return da - db;
             });
-            gr.dir = candidates[0];
+            const exitDir = exitChoices[0] || gr.dir;
+            gr.dir = exitDir;
+            gr.climbOutTarget = {
+              holeX: hole.x,
+              holeY: hole.y,
+              holeZ: hole.z,
+              exitX: hole.x + exitDir.dx,
+              exitY,
+              exitZ: hole.z + exitDir.dz
+            };
+            gr.trappedHoleKey = null;
+            gr.ring.visible = true;
+          }
+          // 구멍에 갇힌 가드는 플레이어가 머리 위를 안전하게 밟고 지나갈 수 있으므로 접촉 즉사 면제!
+          continue;
+        }
+      }
+
+      // 3) 구멍 기어오르기(CLIMB_OUT) 상태: 수직 상승 -> 옆 안전 칸으로 빠져나오기
+      if (gr.state === 'CLIMB_OUT' && gr.climbOutTarget) {
+        const ct = gr.climbOutTarget;
+        if (gr.climbOutStage === 0) {
+          gr.x = moveTowards(gr.x, ct.holeX, ALIGN_SPEED * dt);
+          gr.z = moveTowards(gr.z, ct.holeZ, ALIGN_SPEED * dt);
+          gr.y = moveTowards(gr.y, ct.exitY, GUARD_CLIMB_OUT_SPEED * dt);
+          if (Math.abs(gr.y - ct.exitY) < 0.02) {
+            gr.y = ct.exitY;
+            gr.climbOutStage = 1;
+          }
+        } else {
+          gr.y = ct.exitY;
+          gr.x = moveTowards(gr.x, ct.exitX, GUARD_CLIMB_OUT_SPEED * dt);
+          gr.z = moveTowards(gr.z, ct.exitZ, GUARD_CLIMB_OUT_SPEED * dt);
+          if (Math.hypot(gr.x - ct.exitX, gr.z - ct.exitZ) < 0.04) {
+            gr.x = ct.exitX;
+            gr.z = ct.exitZ;
+            gr.state = 'CHASE';
+            gr.climbOutTarget = null;
+            gr.moveTarget = null;
+            gr.stuckTimer = 0;
+          }
+        }
+      } else {
+        // 4) 파인 구멍(dugHoles) 진입 시 즉시 포획(TRAPPED) 판정!
+        const curHoleKey = voxelKey(gx, gy, gz);
+        if (
+          this.dugHoles.has(curHoleKey) &&
+          !this._hasTrappedGuardAt(gx, gy, gz, gr) &&
+          Math.abs(gr.x - gx) < 0.36 &&
+          Math.abs(gr.z - gz) < 0.36 &&
+          Math.abs(gr.y - gy) < 0.42
+        ) {
+          gr.state = 'TRAPPED';
+          gr.trappedHoleKey = curHoleKey;
+          gr.trapTimer = GUARD_TRAP_TIME;
+          gr.x = gx;
+          gr.y = gy;
+          gr.z = gz;
+          gr.moveTarget = null;
+          gr.ring.visible = false;
+          if (gr.carryingGold) {
+            this._dropGuardGold(gr, gx, gy + 1, gz);
+          }
+          window.GameAudio?.playTrap?.();
+          this.guardBfsDirty = true;
+          this.showBanner('🕳️ 가드를 벽돌 구멍에 가두었습니다! 머리 위를 밟고 건너거나 압사를 노리세요!');
+          continue;
+        }
+
+        // 5) 중력 낙하(FALL) 판정: 발밑이 비어 있고 사다리/로프도 없으면 수직 낙하!
+        const isSupported = this._isGuardSupportedAt(gx, gy, gz, gr);
+        const alignedY = Math.abs(gr.y - gy) < 0.08;
+        if (!isSupported && (!alignedY || !this._isGuardSupportedAt(gx, Math.floor(gr.y), gz, gr))) {
+          gr.state = 'FALL';
+          gr.moveTarget = null;
+          gr.x = moveTowards(gr.x, gx, ALIGN_SPEED * dt);
+          gr.z = moveTowards(gr.z, gz, ALIGN_SPEED * dt);
+          const nextY = gr.y - GUARD_FALL_SPEED * dt;
+          const belowY = Math.floor(nextY - 0.001);
+          const hitFloor =
+            this._isSolidForMovement(gx, belowY, gz, true) ||
+            this._hasTrappedGuardAt(gx, belowY, gz, gr);
+          if (hitFloor) {
+            gr.y = Math.max(nextY, belowY + 1);
+            gr.state = 'CHASE';
           } else {
-            // 평소 미로 순찰: 직진 가능하면 유지, 교차로면 자연스럽게 분기
-            const keepDir = candidates.find((d) => d.key === gr.dir.key);
-            if (!keepDir || candidates.length >= 3) {
-              gr.dir = candidates[Math.floor(Math.random() * candidates.length)];
+            gr.y = Math.max(1, nextY);
+          }
+        } else {
+          gr.state = 'CHASE';
+
+          // 6) Game 01 무정체 3원칙: 0.65초 스턱 감지 시 격자 정렬 + 경로 강제 재탐색
+          const movedDist = Math.hypot(
+            gr.x - gr.lastProgressX,
+            gr.y - gr.lastProgressY,
+            gr.z - gr.lastProgressZ
+          );
+          if (movedDist > 0.08) {
+            gr.stuckTimer = 0;
+            gr.lastProgressX = gr.x;
+            gr.lastProgressY = gr.y;
+            gr.lastProgressZ = gr.z;
+          } else {
+            gr.stuckTimer += dt;
+            if (gr.stuckTimer >= GUARD_STUCK_TIMEOUT) {
+              gr.x = gx;
+              gr.y = gy;
+              gr.z = gz;
+              gr.moveTarget = null;
+              gr.stuckTimer = 0;
+            }
+          }
+
+          // 7) 목표 셀 도착 시 다음 합법 3D 이동 타겟 선택 (1층 파워 도주 vs 3D BFS 최단 추격)
+          const needNewTarget =
+            !gr.moveTarget ||
+            (Math.abs(gr.x - gr.moveTarget.x) < 0.04 &&
+              Math.abs(gr.y - gr.moveTarget.y) < 0.04 &&
+              Math.abs(gr.z - gr.moveTarget.z) < 0.04);
+
+          if (needNewTarget) {
+            if (gr.moveTarget) {
+              gr.x = gr.moveTarget.x;
+              gr.y = gr.moveTarget.y;
+              gr.z = gr.moveTarget.z;
+              if (gr.carryingGold) {
+                gr.goldStepsHeld += 1;
+                if (
+                  gr.goldStepsHeld >= 6 &&
+                  Math.random() < 0.25 &&
+                  this._isSolidForMovement(gr.x, gr.y - 1, gr.z, true)
+                ) {
+                  this._dropGuardGold(gr, gr.x, gr.y, gr.z);
+                }
+              } else if (!guardPowerVuln) {
+                this._tryGuardPickupGold(gr, gr.x, gr.y, gr.z);
+              }
+            }
+
+            const cx = Math.round(gr.x);
+            const cy = Math.round(gr.y);
+            const cz = Math.round(gr.z);
+            const legalMoves = this._getGuardLegalMoves(gr, cx, cy, cz);
+
+            if (legalMoves.length > 0) {
+              let chosen = null;
+
+              if (guardPowerVuln) {
+                const fleeMoves = legalMoves.filter(
+                  (m) =>
+                    m.dy === 0 &&
+                    (this._isSolidForMovement(m.x, m.y - 1, m.z) ||
+                      this._isClimbableLadder(m.x, m.y, m.z))
+                );
+                const pool = fleeMoves.length > 0 ? fleeMoves : legalMoves;
+                pool.sort((a, b) => {
+                  const da = Math.hypot(a.x - p.x, a.z - p.z);
+                  const db = Math.hypot(b.x - p.x, b.z - p.z);
+                  return db - da;
+                });
+                chosen = pool[0];
+              } else {
+                let bestScore = Infinity;
+                const bestMoves = [];
+                for (const m of legalMoves) {
+                  const bfsD = this._getGuardBfsDist(m.x, m.y, m.z);
+                  const isSameDir = m.dx === gr.dir.dx && m.dz === gr.dir.dz && m.dy === 0;
+                  const euclidTie =
+                    Math.hypot(m.x - p.x, m.z - p.z) * 0.01 + Math.abs(m.y - p.y) * 0.02;
+                  const score = bfsD + euclidTie - (isSameDir ? 0.15 : 0);
+                  if (score < bestScore - 0.001) {
+                    bestScore = score;
+                    bestMoves.length = 0;
+                    bestMoves.push(m);
+                  } else if (Math.abs(score - bestScore) <= 0.001) {
+                    bestMoves.push(m);
+                  }
+                }
+                chosen = bestMoves[Math.floor(Math.random() * bestMoves.length)] || legalMoves[0];
+              }
+
+              gr.moveTarget = chosen;
+              if (chosen.dx !== 0 || chosen.dz !== 0) {
+                gr.dir = chosen.dir;
+              }
             } else {
-              gr.dir = keepDir;
+              gr.moveTarget = null;
+            }
+          }
+
+          // 8) 확정된 목표 셀(moveTarget)을 향해 3축 정렬 조향 이동
+          if (gr.moveTarget) {
+            const mt = gr.moveTarget;
+            if (mt.dy !== 0) {
+              gr.x = moveTowards(gr.x, mt.x, ALIGN_SPEED * dt);
+              gr.z = moveTowards(gr.z, mt.z, ALIGN_SPEED * dt);
+              const vSpeed = mt.kind === 'DROP' ? GUARD_FALL_SPEED : GUARD_CLIMB_SPEED;
+              gr.y = moveTowards(gr.y, mt.y, vSpeed * dt);
+            } else {
+              gr.y = moveTowards(gr.y, mt.y, ALIGN_SPEED * dt);
+              if (mt.dx !== 0) {
+                gr.z = moveTowards(gr.z, mt.z, ALIGN_SPEED * dt);
+                gr.x = moveTowards(gr.x, mt.x, curGuardSpeed * dt);
+              } else if (mt.dz !== 0) {
+                gr.x = moveTowards(gr.x, mt.x, ALIGN_SPEED * dt);
+                gr.z = moveTowards(gr.z, mt.z, curGuardSpeed * dt);
+              }
             }
           }
         }
       }
 
-      // 가드 수평 이동 및 벽 충돌 클램프
-      if (gr.dir.dx !== 0) {
-        gr.z = moveTowards(gr.z, gz, ALIGN_SPEED * dt);
-        let nx = gr.x + gr.dir.dx * curGuardSpeed * dt;
-        if (gr.dir.dx > 0 && this._isSolidForMovement(gx + 1, gy, gz)) nx = Math.min(nx, gx);
-        if (gr.dir.dx < 0 && this._isSolidForMovement(gx - 1, gy, gz)) nx = Math.max(nx, gx);
-        gr.x = nx;
-      } else if (gr.dir.dz !== 0) {
-        gr.x = moveTowards(gr.x, gx, ALIGN_SPEED * dt);
-        let nz = gr.z + gr.dir.dz * curGuardSpeed * dt;
-        if (gr.dir.dz > 0 && this._isSolidForMovement(gx, gy, gz + 1)) nz = Math.min(nz, gz);
-        if (gr.dir.dz < 0 && this._isSolidForMovement(gx, gy, gz - 1)) nz = Math.max(nz, gz);
-        gr.z = nz;
-      }
-
-      // 가드 3D 메시 위치·시선·걷기 관절 애니메이션 & 드롭 링 갱신
-      gr.animTime += dt * (guardPowerVuln ? 12 : 8.5);
+      // 9) 가드 3D 메시 위치·시선·관절 애니메이션 & 머리 위 금괴 회전 & 드롭 링 갱신
+      gr.animTime += dt * (guardPowerVuln ? 12 : 9.0);
       const gWorld = this._gridToWorld(gr.x, gr.y, gr.z);
       gr.group.position.copy(gWorld);
       gr.group.rotation.y = Math.atan2(gr.dir.dx, gr.dir.dz);
       const swing = Math.sin(gr.animTime) * 0.65;
-      gr.parts.leftArm.rotation.x = swing;
-      gr.parts.rightArm.rotation.x = -swing;
-      gr.parts.leftLeg.rotation.x = -swing;
-      gr.parts.rightLeg.rotation.x = swing;
+      if (gr.state === 'CLIMB_OUT' || (gr.moveTarget && gr.moveTarget.dy !== 0)) {
+        gr.parts.leftArm.rotation.x = -2.1 + swing * 0.8;
+        gr.parts.rightArm.rotation.x = -2.1 - swing * 0.8;
+        gr.parts.leftLeg.rotation.x = swing * 0.7;
+        gr.parts.rightLeg.rotation.x = -swing * 0.7;
+      } else {
+        gr.parts.leftArm.rotation.x = swing;
+        gr.parts.rightArm.rotation.x = -swing;
+        gr.parts.leftLeg.rotation.x = -swing;
+        gr.parts.rightLeg.rotation.x = swing;
+      }
+      if (gr.carryGem && gr.carryGem.visible) {
+        gr.carryGem.rotation.y += dt * 3.0;
+      }
+      gr.ring.visible = true;
       this._placeDropRing(gr.ring, gr.x, gr.y, gr.z);
 
-      // 플레이어와 접촉 판정! (1층 파워 모드에서만 가드 처치 가능, 2층 이상은 정통 로드러너!)
+      // 10) 플레이어와 접촉 판정! (1층 파워 모드에서만 먹기 처치, 2층+는 정통 로드러너!)
       const hitDist = Math.hypot(p.x - gr.x, p.y - gr.y, p.z - gr.z);
-      if (hitDist < 0.74) {
+      if (hitDist < 0.72) {
         if (guardPowerVuln) {
-          // 🔥 1층 빨간 파워 모드: 가드 먹기(처치) 성공!
+          if (gr.carryingGold) {
+            this._dropGuardGold(gr, Math.round(gr.x), Math.round(gr.y), Math.round(gr.z));
+          }
           gr.eaten = true;
+          gr.state = 'RESPAWN';
+          gr.respawnMode = 'SPAWN';
           gr.respawnTimer = GUARD_RESPAWN_TIME;
+          gr.moveTarget = null;
           gr.group.visible = false;
           gr.ring.visible = false;
 
@@ -2735,11 +3329,10 @@ class Cube3DWorldEngine {
           this._syncHUD();
           this.showBanner(`💥 1층 가드 처치! (+${bonus}점 · ${this.powerCombo} COMBO!)`);
         } else {
-          // 일반 모드 또는 2층 이상: 가드에게 붙잡힘!
           const msg =
             this.currentFloorIndex === 0
               ? '가드에게 붙잡혔습니다! 1층 금괴를 먹어 빨간 파워 모드로 반격하세요!'
-              : '가드에게 붙잡혔습니다! 2층 이상에서는 ←/→ 땅 파기 함정으로 가드를 따돌리세요!';
+              : '가드에게 붙잡혔습니다! 2층 이상에서는 ←/→ 땅 파기 함정에 가두고 머리 위를 밟고 건너세요!';
           this._handlePlayerDeath(msg);
           return;
         }
@@ -3453,7 +4046,7 @@ class Cube3DWorldEngine {
 
     // 3) 현재 층 미획득 금괴 — 반짝이는 황금 다이아몬드(◆)
     for (const g of this.goldItems) {
-      if (g.collected || g.y !== activeY) continue;
+      if (g.collected || g.carriedBy || g.y !== activeY) continue;
       const gx = (g.x + 0.5) * cellW;
       const gz = (g.z + 0.5) * cellH;
       const r = cellW * 0.34;
@@ -4393,7 +4986,7 @@ class Cube3DWorldEngine {
 
     // 3D 금괴 부유 및 회전 애니메이션
     for (const g of this.goldItems) {
-      if (g.collected) continue;
+      if (g.collected || g.carriedBy) continue;
       g.gem.rotation.y = elapsed * 1.8 + g.phase;
       g.group.position.y = g.baseY + Math.sin(elapsed * 2.6 + g.phase) * 0.08;
       g.halo.rotation.z = -elapsed * 1.4;
