@@ -45,8 +45,8 @@
           >
             <span id="hud-stage-label">CUBE 01 · 네온 큐브 입문</span>
           </button>
-          <span class="phase-badge" title="3단계: 3D 역방향 BFS 추격 가드 AI & 구멍 함정">
-            STEP 3
+          <span class="phase-badge" title="4단계: 100단계 3D 피라미드 · 5개 챕터 · 최고기록 자동 저장">
+            100 STAGES
           </span>
         </div>
 
@@ -67,7 +67,7 @@
             <span aria-hidden="true">⬡</span>
             <span id="hud-holes">0</span>
           </div>
-          <div class="metric-chip metric-guards" title="배치된 3D 가드 (3단계에서 AI 활성화)">
+          <div class="metric-chip metric-guards" title="배치된 3D 층간 추격 가드">
             <span aria-hidden="true">🤖</span>
             <span id="hud-guards">0</span>
           </div>
@@ -208,6 +208,14 @@
           <div class="cube-info-row">
             <span class="cube-info-key">굴착</span>
             <strong id="info-dig-status">불가</strong>
+          </div>
+          <div class="cube-info-row">
+            <span class="cube-info-key">최고점</span>
+            <strong id="info-best-score">000000</strong>
+          </div>
+          <div class="cube-info-row">
+            <span class="cube-info-key">클리어</span>
+            <strong id="info-cleared">0 / 100</strong>
           </div>
         </aside>
 
@@ -380,17 +388,26 @@
       </main>
     </div>
 
-    <!-- 3D 스테이지 & 테마 선택 모달 (네이티브 dialog) -->
-    <dialog id="stage-dialog" class="game-dialog" closedby="any" aria-labelledby="stage-dialog-title">
+    <!-- 3D 스테이지 & 테마 선택 모달 (네이티브 dialog · 5개 챕터 100단계) -->
+    <dialog id="stage-dialog" class="game-dialog stage-dialog-wide" closedby="any" aria-labelledby="stage-dialog-title">
       <div class="dialog-header">
-        <h1 id="stage-dialog-title">Mancity Classic Game Runner · 스테이지 &amp; 미리보기</h1>
+        <h1 id="stage-dialog-title">Mancity Classic Game Runner · 100단계 스테이지 &amp; 미리보기</h1>
         <form method="dialog">
           <button type="submit" class="icon-close-btn" aria-label="닫기">✕</button>
         </form>
       </div>
-      <p class="dialog-desc">
-        1층 울펜슈타인×Pac-Man 미로에서 출발해 2층 이상 정통 3D 로드러너(3D 층간 추격 가드 AI·구멍 포획·머리 위 밟고 건너기·압사)와
-        히든 박스 워프(인베이더·갤럭시), 최상층 테트리스 최종 관문을 모두 즐길 수 있습니다!
+      <div id="stage-progress-summary" class="stage-progress-summary" aria-live="polite">
+        <div class="progress-summary-left">
+          <span class="progress-pill">🏆 클리어 <strong id="modal-cleared-count">0 / 100</strong></span>
+          <span class="progress-pill">★ 최고 기록 <strong id="modal-best-score">000000</strong></span>
+        </div>
+        <div class="progress-bar-track" aria-hidden="true">
+          <div id="modal-progress-fill" class="progress-bar-fill" style="width: 0%"></div>
+        </div>
+      </div>
+      <div id="chapter-tabs" class="chapter-tabs" role="tablist" aria-label="5개 챕터 선택"></div>
+      <p id="chapter-meta-line" class="chapter-meta-line">
+        Ch 1 · 네온 코어 타워 (STAGE 01 - 20)
       </p>
       <div id="stage-list" class="stage-list"></div>
       <section class="mini-preview-section" aria-label="레트로 미니게임 미리보기">

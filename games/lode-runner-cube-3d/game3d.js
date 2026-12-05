@@ -23,11 +23,15 @@ import * as THREE from 'three';
 import {
   TILE3D,
   CHAPTER_THEMES_3D,
-  PROTOTYPE_STAGES_3D,
+  TOTAL_IMPLEMENTED_STAGES_3D,
   getChapterTheme3DByIndex,
+  getChapterStagesMeta3D,
   parseStage3D
 } from './levels3d.js';
 import { RetroArcadeManager, playRetroSfx } from './minigames.js';
+
+/** 공용 GameStorage 저장소에서 사용하는 Game 02 고유 식별자 (games.json id와 일치) */
+const GAME_ID_3D = 'lode-runner-cube-3d';
 
 /** 히든 박스(?) 전용 네온 텍스처 생성 (2층: 인베이더 그린/퍼플, 3층: 갤럭시 마젠타/시안) */
 function createHiddenBoxTexture(gameType) {
@@ -495,6 +499,22 @@ class Cube3DWorldEngine {
     this.bannerTimer = null;
 
     // 게임 진행 상태 ('PREVIEW' | 'PLAYING' | 'PAUSED' | 'DEAD' | 'CLEAR' | 'GAME_OVER')
+    this.progress = window.GameStorage?.getGameProgress?.(GAME_ID_3D, TOTAL_IMPLEMENTED_STAGES_3D) || {
+      highScore: 0,
+      clearedStages: [],
+      clearedCount: 0,
+      totalStages: TOTAL_IMPLEMENTED_STAGES_3D,
+      progressPercent: 0,
+      lastStage: 1,
+      bestStageScores: {},
+      updatedAt: null
+    };
+    this.highScore = this.progress.highScore || 0;
+    this.modalChapterIndex = Math.min(
+      CHAPTER_THEMES_3D.length - 1,
+      Math.floor((Math.max(1, this.progress.lastStage || 1) - 1) / 20)
+    );
+
     this.currentStageNum = 1;
     this.mode = 'PREVIEW';
     this.previewTimer = PREVIEW_DURATION;
@@ -643,9 +663,27 @@ class Cube3DWorldEngine {
     this._initKeyBadgeTextures();
     this._initHiddenBoxAssets();
     this._initTexturesAndMaterials(this.activeTheme);
+    // 저장된 사운드 설정 동기화 (공용 GameStorage <-> GameAudio)
+    if (window.GameStorage && window.GameAudio) {
+      const savedSoundOn = window.GameStorage.getSoundEnabled();
+      if (typeof window.GameAudio.setMuted === 'function') {
+        window.GameAudio.setMuted(!savedSoundOn);
+      } else if (typeof window.GameAudio.isMuted === 'function' && window.GameAudio.isMuted() === savedSoundOn) {
+        window.GameAudio.toggleMute?.();
+      }
+    }
+
+    // URL 파라미터(?stage=N) 우선, 없으면 마지막 플레이 스테이지 이어하기
+    const urlStageParam = new URLSearchParams(window.location.search).get('stage');
+    const requestedStage = urlStageParam ? parseInt(urlStageParam, 10) : (this.progress.lastStage || 1);
+    const initialStage = Math.max(
+      1,
+      Math.min(TOTAL_IMPLEMENTED_STAGES_3D, Number.isInteger(requestedStage) ? requestedStage : 1)
+    );
+
     this._bindUI();
     this._bindInput();
-    this.loadStage(1, { resetLives: true });
+    this.loadStage(initialStage, { resetLives: true });
 
     this.clock = new THREE.Clock();
     this._animate = this._animate.bind(this);
@@ -701,6 +739,9 @@ class Cube3DWorldEngine {
           trappedGuardsCount: this.guardRecords.filter((g) => !g.eaten && g.state === 'TRAPPED').length,
           dugHoleCount: this.dugHoles.size,
           score: this.score,
+          highScore: this.highScore,
+          clearedCount: this.progress?.clearedCount || 0,
+          totalStages: TOTAL_IMPLEMENTED_STAGES_3D,
           lives: this.lives,
           guardCount: this.guardRecords.filter((g) => !g.eaten).length,
           guards: this.guardRecords.map((g) => ({
@@ -712,6 +753,13 @@ class Cube3DWorldEngine {
             carryingGold: Boolean(g.carryingGold)
           }))
         };
+      },
+      getProgress: () =>
+        window.GameStorage?.getGameProgress?.(GAME_ID_3D, TOTAL_IMPLEMENTED_STAGES_3D) || this.progress,
+      openStageModal: () => this._openStageDialog(),
+      selectChapter: (idx) => {
+        this.modalChapterIndex = Math.max(0, Math.min(CHAPTER_THEMES_3D.length - 1, idx | 0));
+        this._renderStageModalList();
       },
       rotateStep: (delta) => this.rotateCameraByStep(delta),
       rotateFps: (delta) => this.rotateFpsByStep(delta),
@@ -1219,8 +1267,18 @@ class Cube3DWorldEngine {
       this.score = 0;
     }
 
-    this.currentStageNum = stageNumber;
-    this.levelData = parseStage3D(stageNumber);
+    const clampedStage = Math.max(
+      1,
+      Math.min(TOTAL_IMPLEMENTED_STAGES_3D, parseInt(stageNumber, 10) || 1)
+    );
+    this.currentStageNum = clampedStage;
+    this.modalChapterIndex = Math.min(
+      CHAPTER_THEMES_3D.length - 1,
+      Math.floor((clampedStage - 1) / 20)
+    );
+    window.GameStorage?.setLastStage?.(GAME_ID_3D, clampedStage);
+
+    this.levelData = parseStage3D(clampedStage);
     this.escapeActive = false;
     this.collectedGold = 0;
     this.totalGold = this.levelData.goldSpawns.length;
@@ -3597,28 +3655,47 @@ class Cube3DWorldEngine {
     });
   }
 
-  /** 테트리스 최종 관문 통과 후 실제 스테이지 클리어 처리 */
+  /** 테트리스 최종 관문 통과 후 실제 스테이지 클리어 처리 + GameStorage 영구 저장 */
   _completeStageClear(tetrisResult) {
     this.mode = 'CLEAR';
     const clearBonus = 500 + (tetrisResult?.score || 0) + (tetrisResult?.bonus || 0);
     this.score += clearBonus;
+
+    // 공용 GameStorage에 클리어 스테이지·최고 점수·다음 이어하기 스테이지 영구 기록
+    if (window.GameStorage?.recordStageClear) {
+      this.progress = window.GameStorage.recordStageClear(
+        GAME_ID_3D,
+        this.currentStageNum,
+        this.score,
+        TOTAL_IMPLEMENTED_STAGES_3D
+      );
+      this.highScore = Math.max(this.highScore, this.progress.highScore || 0);
+    } else if (this.score > this.highScore) {
+      this.highScore = this.score;
+    }
+
     window.GameAudio?.playStageClear?.();
     this._syncHUD();
+    this._renderStageModalList();
 
-    const hasNext = this.currentStageNum < PROTOTYPE_STAGES_3D.length;
+    const stageTag = String(this.currentStageNum).padStart(2, '0');
+    const hasNext = this.currentStageNum < TOTAL_IMPLEMENTED_STAGES_3D;
     this._showOverlay({
-      badge: `CUBE 0${this.currentStageNum} CLEAR`,
+      badge: `CUBE ${stageTag} CLEAR`,
       title: '테트리스 관문 돌파 & 큐브 탈출 성공!',
       desc: hasNext
-        ? `테트리스 관문 포함 +${clearBonus}점 획득! 현재 총점 ${String(this.score).padStart(6, '0')}점으로 다음 판에 도전하세요.`
-        : `모든 3D 피라미드 큐브와 테트리스 최종 관문을 정복했습니다! 총점 ${String(this.score).padStart(6, '0')}점`,
-      primaryLabel: hasNext ? '다음 판으로 이동 ▶' : 'CUBE 01부터 다시 플레이',
+        ? `테트리스 관문 포함 +${clearBonus}점 획득! 누적 클리어 ${this.progress.clearedCount}/${TOTAL_IMPLEMENTED_STAGES_3D} · 총점 ${String(this.score).padStart(6, '0')}점으로 다음 판에 도전하세요.`
+        : `전설 달성! 100단계 3D 피라미드 큐브와 테트리스 최종 관문을 모두 정복했습니다! 최종 총점 ${String(this.score).padStart(6, '0')}점`,
+      primaryLabel: hasNext ? `다음 판 (CUBE ${String(this.currentStageNum + 1).padStart(2, '0')}) ▶` : 'CUBE 01부터 다시 플레이',
       onPrimary: () => {
         this.themeOverrideIndex = null;
         this.loadStage(hasNext ? this.currentStageNum + 1 : 1);
       },
-      secondaryLabel: '현재 큐브 다시 하기',
-      onSecondary: () => this.loadStage(this.currentStageNum)
+      secondaryLabel: '스테이지 선택 (100단계)',
+      onSecondary: () => {
+        this._hideOverlay();
+        this._openStageDialog();
+      }
     });
   }
 
@@ -3626,6 +3703,7 @@ class Cube3DWorldEngine {
   _handlePlayerDeath(reason) {
     this.player.state = 'DEAD';
     this.lives = Math.max(0, this.lives - 1);
+    this._recordHighScoreIfNeeded();
     window.GameAudio?.playFail?.();
     this._syncHUD();
 
@@ -3634,13 +3712,13 @@ class Cube3DWorldEngine {
       this._showOverlay({
         badge: 'GAME OVER',
         title: '생명을 모두 소진했습니다',
-        desc: `${reason} 최종 점수 ${String(this.score).padStart(6, '0')}점`,
+        desc: `${reason} 최종 점수 ${String(this.score).padStart(6, '0')}점 (최고 기록 ${String(this.highScore).padStart(6, '0')}점)`,
         primaryLabel: '새 게임 시작 (생명 5)',
         onPrimary: () => this.loadStage(this.currentStageNum, { resetLives: true }),
         secondaryLabel: '스테이지 선택',
         onSecondary: () => {
           this._hideOverlay();
-          this.stageDialog.showModal();
+          this._openStageDialog();
         }
       });
     } else {
@@ -3654,7 +3732,7 @@ class Cube3DWorldEngine {
         secondaryLabel: '스테이지 선택',
         onSecondary: () => {
           this._hideOverlay();
-          this.stageDialog.showModal();
+          this._openStageDialog();
         }
       });
     }
@@ -4499,8 +4577,8 @@ class Cube3DWorldEngine {
     document.getElementById('angle-toggle-btn').addEventListener('click', () => this.toggleCameraAngle());
     document.getElementById('cutaway-toggle-btn').addEventListener('click', () => this.toggleAutoCutaway());
     document.getElementById('theme-cycle-btn').addEventListener('click', () => this.cycleThemePreview());
-    document.getElementById('stage-select-btn').addEventListener('click', () => this.stageDialog.showModal());
-    document.getElementById('arcade-preview-btn')?.addEventListener('click', () => this.stageDialog.showModal());
+    document.getElementById('stage-select-btn').addEventListener('click', () => this._openStageDialog());
+    document.getElementById('arcade-preview-btn')?.addEventListener('click', () => this._openStageDialog());
     document.getElementById('help-btn').addEventListener('click', () => this.helpDialog.showModal());
 
     // 레트로 미니게임 바로 미리보기 버튼 (인베이더 / 갤럭시 / 테트리스)
@@ -4517,6 +4595,8 @@ class Cube3DWorldEngine {
 
     document.getElementById('sound-toggle-btn')?.addEventListener('click', () => {
       window.GameAudio?.toggleMute?.();
+      const isMuted = window.GameAudio?.isMuted?.() ?? false;
+      window.GameStorage?.setSoundEnabled?.(!isMuted);
       this._syncHUD();
     });
     document.getElementById('restart-btn')?.addEventListener('click', () => {
@@ -4592,19 +4672,108 @@ class Cube3DWorldEngine {
     });
   }
 
+  /** 최고 점수 실시간 보존 헬퍼 (GameStorage 연동) */
+  _recordHighScoreIfNeeded() {
+    if (this.score > this.highScore) {
+      this.highScore = this.score;
+      if (window.GameStorage?.updateHighScore) {
+        this.highScore = window.GameStorage.updateHighScore(GAME_ID_3D, this.score);
+      }
+      if (this.progress) {
+        this.progress.highScore = Math.max(this.progress.highScore || 0, this.highScore);
+      }
+    }
+  }
+
+  /** 스테이지 선택 모달 열기 (현재 스테이지 챕터 탭 자동 포커스 + 최신 기록 반영) */
+  _openStageDialog() {
+    if (window.GameStorage?.getGameProgress) {
+      this.progress = window.GameStorage.getGameProgress(GAME_ID_3D, TOTAL_IMPLEMENTED_STAGES_3D);
+      this.highScore = Math.max(this.highScore, this.progress.highScore || 0);
+    }
+    this.modalChapterIndex = Math.min(
+      CHAPTER_THEMES_3D.length - 1,
+      Math.floor((Math.max(1, this.currentStageNum) - 1) / 20)
+    );
+    this._renderStageModalList();
+    if (!this.stageDialog.open) {
+      this.stageDialog.showModal();
+    }
+  }
+
+  /** 5개 챕터 탭(각 20스테이지 = 총 100단계) 스테이지 선택 모달 렌더링 */
   _renderStageModalList() {
     const container = document.getElementById('stage-list');
+    const tabsEl = document.getElementById('chapter-tabs');
+    const metaEl = document.getElementById('chapter-meta-line');
     if (!container) return;
-    container.innerHTML = '';
 
-    for (const st of PROTOTYPE_STAGES_3D) {
+    const clearedSet = new Set(this.progress?.clearedStages || []);
+    const clearedCount = clearedSet.size;
+    const pct = Math.min(100, Math.round((clearedCount / TOTAL_IMPLEMENTED_STAGES_3D) * 100));
+
+    // 상단 진행률 요약 바 동기화
+    const clearedCountEl = document.getElementById('modal-cleared-count');
+    if (clearedCountEl) clearedCountEl.textContent = `${clearedCount} / ${TOTAL_IMPLEMENTED_STAGES_3D} (${pct}%)`;
+    const bestScoreEl = document.getElementById('modal-best-score');
+    if (bestScoreEl) bestScoreEl.textContent = String(this.highScore).padStart(6, '0');
+    const fillEl = document.getElementById('modal-progress-fill');
+    if (fillEl) fillEl.style.width = `${pct}%`;
+
+    // 5개 챕터 탭 렌더링
+    if (tabsEl) {
+      tabsEl.innerHTML = '';
+      CHAPTER_THEMES_3D.forEach((ch, idx) => {
+        const startNum = idx * 20 + 1;
+        const endNum = startNum + 19;
+        let chCleared = 0;
+        for (let s = startNum; s <= endNum; s += 1) {
+          if (clearedSet.has(s)) chCleared += 1;
+        }
+        const tabBtn = document.createElement('button');
+        tabBtn.type = 'button';
+        tabBtn.role = 'tab';
+        tabBtn.setAttribute('aria-selected', String(idx === this.modalChapterIndex));
+        tabBtn.className = `chapter-tab-btn${idx === this.modalChapterIndex ? ' is-active' : ''}`;
+        tabBtn.style.setProperty('--ch-color', ch.primaryCss);
+        tabBtn.innerHTML = `
+          <span>Ch ${ch.chapterNumber} · ${String(startNum).padStart(2, '0')}-${endNum}</span>
+          <small>${ch.shortName} · ${chCleared}/20</small>
+        `;
+        tabBtn.addEventListener('click', () => {
+          this.modalChapterIndex = idx;
+          this._renderStageModalList();
+        });
+        tabsEl.appendChild(tabBtn);
+      });
+    }
+
+    const activeChapter = getChapterTheme3DByIndex(this.modalChapterIndex);
+    const chapterStages = getChapterStagesMeta3D(this.modalChapterIndex);
+    if (metaEl) {
+      metaEl.textContent = `Ch ${activeChapter.chapterNumber} · ${activeChapter.name} (${activeChapter.rangeLabel}) — 100단계 자유 선택 가능`;
+      metaEl.style.color = activeChapter.primaryCss;
+    }
+
+    container.innerHTML = '';
+    for (const st of chapterStages) {
+      const isCurrent = st.stageNumber === this.currentStageNum;
+      const isCleared = clearedSet.has(st.stageNumber);
+      const numLabel = String(st.stageNumber).padStart(2, '0');
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `stage-option-btn${st.stageNumber === this.currentStageNum ? ' is-current' : ''}`;
-      const theme = getChapterTheme3DByIndex(st.themeIndex);
+      btn.className = `stage-option-btn${isCurrent ? ' is-current' : ''}${isCleared ? ' is-cleared' : ''}`;
+      btn.style.setProperty('--ch-color', st.theme.primaryCss);
       btn.innerHTML = `
-        <span class="stage-option-title">CUBE 0${st.stageNumber} · ${st.name}</span>
-        <span class="stage-option-meta">${st.width}×${st.height}×${st.depth} · ${theme.name}</span>
+        <span class="stage-option-head">
+          <span class="stage-option-num">CUBE ${numLabel}</span>
+          <span class="stage-option-badges">
+            <span class="stage-floor-tag">${st.floors}F${st.hasRopes ? '·로프' : ''}</span>
+            ${isCleared ? '<span class="stage-clear-check" title="클리어 완료">✓</span>' : ''}
+          </span>
+        </span>
+        <span class="stage-option-title">${st.name}</span>
+        <span class="stage-option-meta">테트리스 ${st.tetrisTargetLines}줄 · ${st.theme.shortName}</span>
       `;
       btn.addEventListener('click', () => {
         this.themeOverrideIndex = null;
@@ -4721,6 +4890,8 @@ class Cube3DWorldEngine {
       } else if (code === 'KeyM') {
         e.preventDefault();
         window.GameAudio?.toggleMute?.();
+        const isMuted = window.GameAudio?.isMuted?.() ?? false;
+        window.GameStorage?.setSoundEnabled?.(!isMuted);
         this._syncHUD();
       } else if (code === 'Backspace') {
         e.preventDefault();
@@ -4802,8 +4973,10 @@ class Cube3DWorldEngine {
 
   _syncHUD() {
     if (!this.levelData) return;
+    this._recordHighScoreIfNeeded();
+    const stageTag = String(this.levelData.stageNumber).padStart(2, '0');
     document.getElementById('hud-stage-label').textContent =
-      `CUBE 0${this.levelData.stageNumber} · ${this.levelData.name}`;
+      `CUBE ${stageTag} · ${this.levelData.name}`;
     document.getElementById('hud-gold').textContent = `${this.collectedGold} / ${this.totalGold}`;
     const scoreEl = document.getElementById('hud-score');
     if (scoreEl) scoreEl.textContent = String(this.score).padStart(6, '0');
@@ -4862,6 +5035,15 @@ class Cube3DWorldEngine {
     if (digEl) {
       digEl.textContent = this.currentDigTarget.valid ? '파기 가능 (Space)' : '불가';
       digEl.style.color = this.currentDigTarget.valid ? '#fde047' : '#94a3b8';
+    }
+    const bestEl = document.getElementById('info-best-score');
+    if (bestEl) {
+      bestEl.textContent = String(this.highScore).padStart(6, '0');
+    }
+    const clearedEl = document.getElementById('info-cleared');
+    if (clearedEl) {
+      const cnt = this.progress?.clearedCount ?? (this.progress?.clearedStages?.length || 0);
+      clearedEl.textContent = `${cnt} / ${TOTAL_IMPLEMENTED_STAGES_3D}`;
     }
   }
 
