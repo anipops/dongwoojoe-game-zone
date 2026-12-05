@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- 모바일 노치·제스처 영역 대응 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      name="description"
+      content="Mancity Classic Game Runner — 1층 울펜슈타인 3D×Pac-Man 미로, 2층+ Lode Runner와 히든 박스(인베이더·갤럭시) 워프, 최상층 테트리스 관문까지 결합한 레트로 3D 액션"
+    />
+    <title>Mancity Classic Game Runner | JOE'S GAME ZONE</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1730'/%3E%3Cpolygon points='32,10 54,22 54,44 32,56 10,44 10,22' fill='%2338bdf8' stroke='%23e0f2fe' stroke-width='3'/%3E%3C/svg%3E"
+    />
+
+    <!-- Three.js 공식 ES Module CDN 매핑 -->
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js"
+        }
+      }
+    </script>
+
+    <!-- JOE'S GAME ZONE 공용 모듈 + 풀 3D 게임 전용 스타일 -->
+    <script src="../../shared/storage.js"></script>
+    <script src="../../shared/audio.js"></script>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div id="cube-shell" class="cube-shell">
+      <!-- 상단 글래스모피즘 HUD -->
+      <header class="hud-bar">
+        <div class="hud-group">
+          <a href="../../index.html" class="hud-btn" aria-label="Game Zone 로비로 돌아가기">
+            ← <span class="hud-label-optional">로비</span>
+          </a>
+          <button
+            type="button"
+            id="stage-select-btn"
+            class="hud-btn stage-pill"
+            aria-label="3D 스테이지 선택 열기"
+          >
+            <span id="hud-stage-label">CUBE 01 · 네온 큐브 입문</span>
+          </button>
+          <span class="phase-badge" title="2단계: 플레이어 3D 물리 및 4방향 땅 파기">
+            STEP 2
+          </span>
+        </div>
+
+        <div class="hud-metrics" aria-label="큐브 게임 상태 지표">
+          <div class="metric-chip metric-gold" title="획득한 3D 금괴">
+            <span aria-hidden="true">🪙</span>
+            <span id="hud-gold">0 / 0</span>
+          </div>
+          <div class="metric-chip metric-score" title="현재 점수">
+            <span aria-hidden="true">★</span>
+            <span id="hud-score">000000</span>
+          </div>
+          <div class="metric-chip metric-lives" title="남은 생명">
+            <span aria-hidden="true">❤</span>
+            <span id="hud-lives">× 5</span>
+          </div>
+          <div class="metric-chip metric-holes" title="현재 파인 구멍 수">
+            <span aria-hidden="true">⬡</span>
+            <span id="hud-holes">0</span>
+          </div>
+          <div class="metric-chip metric-guards" title="배치된 3D 가드 (3단계에서 AI 활성화)">
+            <span aria-hidden="true">🤖</span>
+            <span id="hud-guards">0</span>
+          </div>
+          <div class="metric-chip metric-compass" title="현재 카메라 방위각">
+            <span aria-hidden="true">🧭</span>
+            <span id="hud-compass">45° 정면</span>
+          </div>
+        </div>
+
+        <div class="hud-group">
+          <button
+            type="button"
+            id="rotate-left-btn"
+            class="hud-btn"
+            aria-label="큐브 카메라 왼쪽으로 90도 회전 (단축키 Q)"
+            title="왼쪽 90° 회전 (Q)"
+          >
+            ⟲
+          </button>
+          <button
+            type="button"
+            id="rotate-right-btn"
+            class="hud-btn"
+            aria-label="큐브 카메라 오른쪽으로 90도 회전 (단축키 E)"
+            title="오른쪽 90° 회전 (E)"
+          >
+            ⟳
+          </button>
+          <button
+            type="button"
+            id="auto-orbit-btn"
+            class="hud-btn is-active"
+            aria-pressed="true"
+            aria-label="안 보이는 면 자동 카메라 회전 전환 (단축키 O)"
+            title="스마트 자동 회전 ON/OFF (O)"
+          >
+            🔄
+          </button>
+          <button
+            type="button"
+            id="angle-toggle-btn"
+            class="hud-btn"
+            aria-label="카메라 부감 각도 전환 (단축키 V)"
+            title="표준 35° ↔ 탑뷰 60° (V)"
+          >
+            🎥 <span id="angle-mode-label">35°</span>
+          </button>
+          <button
+            type="button"
+            id="cutaway-toggle-btn"
+            class="hud-btn is-active"
+            aria-pressed="true"
+            aria-label="자동 전면 벽돌 반투명 시야 확보 전환 (단축키 C)"
+            title="시야 확보 Auto-Cutaway ON/OFF (C)"
+          >
+            👁 <span id="cutaway-label" class="hud-label-wide">투시 ON</span>
+          </button>
+          <button
+            type="button"
+            id="theme-cycle-btn"
+            class="hud-btn"
+            aria-label="5개 챕터 컬러 테마 미리보기 전환"
+            title="5개 챕터 컬러 테마 전환"
+          >
+            🎨
+          </button>
+          <button
+            type="button"
+            id="sound-toggle-btn"
+            class="hud-btn"
+            aria-pressed="true"
+            aria-label="효과음 음소거 전환 (단축키 M)"
+            title="효과음 ON/OFF (M)"
+          >
+            🔊
+          </button>
+          <button
+            type="button"
+            id="restart-btn"
+            class="hud-btn"
+            aria-label="현재 스테이지 재시작 (단축키 Backspace)"
+            title="현재 스테이지 재시작 (Backspace)"
+          >
+            ↻
+          </button>
+          <button
+            type="button"
+            id="pause-btn"
+            class="hud-btn"
+            aria-label="일시정지 전환 (단축키 P)"
+            title="일시정지 (P)"
+          >
+            ⏸
+          </button>
+          <button
+            type="button"
+            id="arcade-preview-btn"
+            class="hud-btn"
+            aria-label="레트로 미니게임 미리보기 열기"
+            title="미니게임 미리보기 (인베이더 · 갤럭시 · 테트리스)"
+          >
+            🎮
+          </button>
+          <button
+            type="button"
+            id="help-btn"
+            class="hud-btn"
+            aria-label="Cube 3D 안내 및 조작법 열기"
+            title="조작법 안내"
+          >
+            ?
+          </button>
+        </div>
+      </header>
+
+      <!-- 중앙 풀 3D 캔버스 영역 -->
+      <main class="viewport-stage">
+        <canvas id="cube-canvas" aria-label="Lode Runner: Cube 3D 입체 월드 화면"></canvas>
+
+        <!-- 우측 상단 미니 방위 & 물리 상태 안내 배지 -->
+        <aside class="cube-info-badge" aria-label="현재 3D 큐브 정보">
+          <div class="cube-info-row">
+            <span class="cube-info-key">규격</span>
+            <strong id="info-dims">9 × 6 × 9</strong>
+          </div>
+          <div class="cube-info-row">
+            <span class="cube-info-key">테마</span>
+            <strong id="info-theme">네온 코어 타워</strong>
+          </div>
+          <div class="cube-info-row">
+            <span class="cube-info-key">상태</span>
+            <strong id="info-state">대기</strong>
+          </div>
+          <div class="cube-info-row">
+            <span class="cube-info-key">시선</span>
+            <strong id="info-facing">앞 (+Z)</strong>
+          </div>
+          <div class="cube-info-row">
+            <span class="cube-info-key">굴착</span>
+            <strong id="info-dig-status">불가</strong>
+          </div>
+        </aside>
+
+        <!-- 팩맨 빨간 파워 모드(RED OVERDRIVE) 화면 테두리 비네트 & 상단 타이머 바 -->
+        <div id="power-vignette" class="power-vignette" hidden aria-hidden="true"></div>
+        <div id="power-hud-bar" class="power-hud-bar" hidden aria-live="polite">
+          <div class="power-hud-row">
+            <span class="power-hud-label">🔥 RED POWER MODE · 속도 UP · 가드 처치 가능!</span>
+            <strong id="power-hud-time">6.5s</strong>
+          </div>
+          <div class="power-hud-track">
+            <div id="power-hud-fill" class="power-hud-fill"></div>
+          </div>
+        </div>
+
+        <!-- 1층 완전 1인칭(0° 울펜슈타인) 전용 중앙 크로스헤어 & 사다리 알림 -->
+        <div id="fps-hud" class="fps-hud" hidden aria-hidden="true">
+          <div id="fps-compass" class="fps-compass-pill">1F 미로 · 북 (N)</div>
+          <div class="fps-crosshair"></div>
+          <div id="fps-ladder-hint" class="fps-ladder-hint" hidden>
+            🪜 사다리 발견! <kbd>↑</kbd> (또는 <kbd>W</kbd>)를 길게 눌러 2층으로 올라가세요
+          </div>
+        </div>
+
+        <!-- 상시 표시 북쪽 고정 대형 팩맨 미로 레이더 (228×228) -->
+        <aside id="maze-radar-wrap" class="maze-radar-wrap" aria-label="북쪽 고정 팩맨 미로 레이더">
+          <div id="radar-title" class="radar-title">1F 팩맨 미로 레이더 (북↑)</div>
+          <canvas id="maze-radar" width="228" height="228"></canvas>
+          <div class="radar-legend">
+            <span><i class="dot-player"></i>나(▲화살표)</span>
+            <span><i class="dot-guard"></i>가드(👻유령)</span>
+            <span><i class="dot-gold"></i>금괴(◆)</span>
+            <span><i class="dot-ladder"></i>사다리</span>
+          </div>
+        </aside>
+
+        <!-- 게임 시작 전 3D 지형 파악(정찰) 플로팅 바 -->
+        <div id="preview-bar" class="preview-bar" role="region" aria-label="지형 파악 시간">
+          <div class="preview-text">
+            <span class="preview-pill">🔍 지형 파악 · <strong id="preview-countdown">6초</strong></span>
+            <span class="preview-hint">드래그·Q/E 회전 · V 각도 전환 · 이동키로 1층 미로 바로 출발</span>
+          </div>
+          <div class="preview-actions">
+            <button type="button" id="preview-extend-btn" class="preview-btn">+5초</button>
+            <button type="button" id="preview-start-btn" class="preview-btn preview-btn-start">바로 시작 ▶</button>
+          </div>
+        </div>
+
+        <!-- 비차단형 상태 배너 -->
+        <div id="status-banner" class="status-banner" aria-live="polite"></div>
+
+        <!-- 하단 PC 조작 안내 바 (현재 층에 따라 1층 1인칭 / 2층+ 피라미드 안내 자동 전환) -->
+        <div id="desktop-hint-bar" class="desktop-hint-bar" aria-hidden="true">
+          <strong>1층 1인칭 팩맨 미로</strong> · <kbd>↑</kbd>/<kbd>↓</kbd>(<kbd>W</kbd>/<kbd>S</kbd>) 전진·후진 · <kbd>←</kbd>/<kbd>→</kbd>(<kbd>A</kbd>/<kbd>D</kbd>) 제자리 좌·우 회전 · 사다리에서 <kbd>↑</kbd> 2층 등반
+        </div>
+
+        <!-- 모바일 전용 하단 듀얼 컨트롤 (터치 기기에서만 자동 노출) -->
+        <div class="mobile-controls" aria-label="모바일 3D 게임 컨트롤">
+          <!-- 좌측 4방향 이동 패드 -->
+          <div class="touch-dpad" role="group" aria-label="4방향 이동 패드">
+            <button type="button" class="touch-btn dpad-up" data-hold="up" aria-label="앞으로 이동">▲</button>
+            <button type="button" class="touch-btn dpad-left" data-hold="left" aria-label="왼쪽으로 이동">◀</button>
+            <button type="button" class="touch-btn dpad-right" data-hold="right" aria-label="오른쪽으로 이동">▶</button>
+            <button type="button" class="touch-btn dpad-down" data-hold="down" aria-label="뒤로 이동">▼</button>
+          </div>
+
+          <!-- 중앙 소형 카메라 오빗 독 -->
+          <div class="mobile-orbit-dock" role="group" aria-label="모바일 큐브 카메라 컨트롤">
+            <button type="button" class="dock-btn" data-action="rot-left" aria-label="왼쪽 90도 회전">⟲</button>
+            <button type="button" class="dock-btn" data-action="angle" aria-label="부감 각도 전환">🎥</button>
+            <button type="button" class="dock-btn" data-action="cutaway" aria-label="자동 투시 전환">👁</button>
+            <button type="button" class="dock-btn" data-action="rot-right" aria-label="오른쪽 90도 회전">⟳</button>
+          </div>
+
+          <!-- 우측 사다리 + 좌·우·앞 땅 파기 패드 -->
+          <div class="touch-actions" role="group" aria-label="사다리 및 땅 파기 버튼">
+            <div class="touch-climb-stack">
+              <button type="button" class="touch-btn touch-climb" data-hold="climbUp" aria-label="사다리 오르기">▲ 오름</button>
+              <button type="button" class="touch-btn touch-climb" data-hold="climbDown" aria-label="사다리 내리기 또는 낙하">▼ 내림</button>
+            </div>
+            <div class="touch-dig-grid">
+              <button type="button" class="touch-btn touch-dig-mini" data-action="dig-left" aria-label="왼쪽 발밑 파기">⛏ 좌</button>
+              <button type="button" class="touch-btn touch-dig-mini" data-action="dig-right" aria-label="오른쪽 발밑 파기">⛏ 우</button>
+              <button type="button" class="touch-btn touch-dig-front" data-action="dig" aria-label="앞 발밑 파기">⛏ 앞 파기</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 레트로 아케이드 미니게임 오버레이 (2F 인베이더 / 3F 갤럭시 / 최상층 테트리스 관문) -->
+        <div id="arcade-overlay" class="arcade-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="arcade-title">
+          <div class="arcade-cabinet">
+            <div class="arcade-header">
+              <div class="arcade-title-wrap">
+                <span id="arcade-badge" class="arcade-badge">RETRO ARCADE</span>
+                <h2 id="arcade-title">레트로 워프 챌린지</h2>
+              </div>
+              <button type="button" id="arcade-abort-btn" class="arcade-abort-btn" title="ESC로 돌아가기">✕ 나가기</button>
+            </div>
+
+            <p id="arcade-mission" class="arcade-mission">미니게임을 클리어하면 다음 구간이 열립니다!</p>
+
+            <div class="arcade-hud-row">
+              <div class="arcade-chip">
+                <span class="arcade-chip-label">SCORE</span>
+                <strong id="arcade-score">00000</strong>
+              </div>
+              <div class="arcade-chip is-goal">
+                <span class="arcade-chip-label">GOAL</span>
+                <strong id="arcade-goal">-</strong>
+              </div>
+              <div class="arcade-chip is-lives">
+                <span class="arcade-chip-label">STATUS</span>
+                <strong id="arcade-lives">♥♥♥</strong>
+              </div>
+            </div>
+
+            <div class="arcade-screen-frame">
+              <canvas id="arcade-canvas" width="480" height="540" aria-label="레트로 아케이드 미니게임 화면"></canvas>
+              <div class="arcade-scanlines" aria-hidden="true"></div>
+
+              <!-- 미니게임 승패 결과 패널 -->
+              <div id="arcade-result" class="arcade-result" hidden>
+                <span id="arcade-result-badge" class="arcade-result-badge">CLEAR</span>
+                <h3 id="arcade-result-title">성공!</h3>
+                <p id="arcade-result-desc"></p>
+                <div class="arcade-result-actions">
+                  <button type="button" id="arcade-result-primary" class="primary-btn">계속 ▶</button>
+                  <button type="button" id="arcade-result-secondary" class="secondary-btn" hidden>복귀</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="arcade-controls-hint" class="arcade-controls-hint"></div>
+
+            <!-- 터치/클릭 보조 컨트롤 패드 (모바일·마우스 클릭 조작 겸용) -->
+            <div id="arcade-touch-pad" class="arcade-touch-pad" data-pad-mode="SHOOTER">
+              <button type="button" class="mini-pad-btn" data-mini-hold="left" aria-label="왼쪽">◀</button>
+              <button type="button" class="mini-pad-btn" data-mini-hold="right" aria-label="오른쪽">▶</button>
+              <button type="button" class="mini-pad-btn mini-shooter-only is-fire" data-mini-hold="fire" aria-label="발사">🔥 발사</button>
+              <button type="button" class="mini-pad-btn mini-tetris-only" data-mini-tap="rotate" aria-label="회전">⟳ 회전</button>
+              <button type="button" class="mini-pad-btn mini-tetris-only" data-mini-hold="down" aria-label="빠른 낙하">▼</button>
+              <button type="button" class="mini-pad-btn mini-tetris-only is-drop" data-mini-tap="hardDrop" aria-label="즉시 착지">⤓ 착지</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 게임 진행 오버레이 (일시정지 / 압사 실패 / 스테이지 클리어 / 게임 오버) -->
+        <div id="game-overlay" class="game-overlay" hidden>
+          <div class="overlay-card">
+            <span id="overlay-badge" class="overlay-badge">PAUSED</span>
+            <h1 id="overlay-title">일시정지</h1>
+            <p id="overlay-desc">잠시 휴식 중입니다.</p>
+            <div class="overlay-actions">
+              <button type="button" id="overlay-primary-btn" class="primary-btn">계속 플레이</button>
+              <button type="button" id="overlay-secondary-btn" class="secondary-btn">다시 시작</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- WebGL 실패 안내 오버레이 -->
+        <div id="error-overlay" class="error-overlay" hidden>
+          <div class="error-card">
+            <h1>3D 엔진을 시작할 수 없습니다</h1>
+            <p id="error-message">
+              브라우저의 WebGL 지원 여부나 네트워크 연결을 확인한 뒤 새로고침해 주세요.
+            </p>
+            <a href="../../index.html" class="primary-btn">로비로 돌아가기</a>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- 3D 스테이지 & 테마 선택 모달 (네이티브 dialog) -->
+    <dialog id="stage-dialog" class="game-dialog" closedby="any" aria-labelledby="stage-dialog-title">
+      <div class="dialog-header">
+        <h1 id="stage-dialog-title">Mancity Classic Game Runner · 스테이지 &amp; 미리보기</h1>
+        <form method="dialog">
+          <button type="submit" class="icon-close-btn" aria-label="닫기">✕</button>
+        </form>
+      </div>
+      <p class="dialog-desc">
+        2단계에서는 3종의 입체 큐브에서 직접 이동·사다리·교차 로프·4방향 땅 파기를 사용해
+        모든 금괴를 수집하고 옥상의 황금 탈출 사다리로 탈출할 수 있습니다. (가드 추격 AI는 3단계에서 활성화됩니다.)
+      </p>
+      <div id="stage-list" class="stage-list"></div>
+      <section class="mini-preview-section" aria-label="레트로 미니게임 미리보기">
+        <h2 class="mini-preview-heading">🎮 레트로 미니게임 바로 미리보기 (연습 모드)</h2>
+        <p class="mini-preview-desc">
+          히든 박스나 최상층에 도달하기 전에 미니게임 3종을 클릭 한 번으로 바로 체험해 볼 수 있습니다.
+          (체험이 끝나면 현재 3D 게임 화면으로 그대로 돌아옵니다.)
+        </p>
+        <div class="mini-preview-grid">
+          <button type="button" class="mini-preview-btn is-invaders" data-preview-mini="INVADERS">
+            <span>👾 2층 인베이더</span>
+            <small>18기 외계인 편대 격파</small>
+          </button>
+          <button type="button" class="mini-preview-btn is-galaga" data-preview-mini="GALAGA">
+            <span>🚀 3층 갤럭시</span>
+            <small>급강하 편대 13기 슈팅</small>
+          </button>
+          <button type="button" class="mini-preview-btn is-tetris" data-preview-mini="TETRIS">
+            <span>🧱 최상층 테트리스</span>
+            <small>탈출 관문 2줄 클리어</small>
+          </button>
+        </div>
+      </section>
+      <div class="dialog-footer">
+        <form method="dialog">
+          <button type="submit" class="primary-btn" autofocus>확인</button>
+        </form>
+      </div>
+    </dialog>
+
+    <!-- 도움말 모달 -->
+    <dialog id="help-dialog" class="game-dialog" closedby="any" aria-labelledby="help-dialog-title">
+      <div class="dialog-header">
+        <h1 id="help-dialog-title">Mancity Classic Game Runner — 조작 안내</h1>
+        <form method="dialog">
+          <button type="submit" class="icon-close-btn" aria-label="닫기">✕</button>
+        </form>
+      </div>
+      <ul class="help-list">
+        <li><strong>시작 전 지형 파악:</strong> 스테이지 시작 시 6초 동안 피라미드 전체를 360° 둘러본 뒤 1층 완전 1인칭 미로로 진입합니다. (+5초 연장 / 바로 시작 지원)</li>
+        <li><strong>1층 (0° 완전 1인칭 팩맨 미로):</strong> <kbd>↑</kbd>/<kbd>↓</kbd> (또는 <kbd>W</kbd>/<kbd>S</kbd>)로 <strong>전진·후진</strong>하고, <kbd>←</kbd>/<kbd>→</kbd> (또는 <kbd>A</kbd>/<kbd>D</kbd>)로 <strong>제자리에서 좌·우 90° 회전</strong>합니다. 우측 레이더에서 사다리(초록)를 찾아 <kbd>↑</kbd>로 2층에 올라가세요.</li>
+        <li><strong>층별 자동 카메라 진화:</strong> 3층 피라미드는 <strong>0° → 15° → 60°</strong>, 4층 피라미드는 <strong>0° → 15° → 45° → 60°</strong>로 올라갈수록 시야가 시원하게 열립니다.</li>
+        <li><strong>🔥 1층 전용 팩맨 빨간 파워 모드:</strong> <strong>1층 미로</strong>에서 금괴(금박스)를 먹으면 <strong>6.5초간 빨간 파워 모드</strong>가 발동해 속도 +42% 부스트 및 1층 가드 처치(+200/+400/+800점 콤보)가 가능합니다!</li>
+        <li><strong>2층 이상 정통 3D 로드러너:</strong> 2층부터는 파워 모드 없이 정통 로드러너 방식으로 전환되며, 바닥의 <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> 홀로그램 표식을 보고 이동해 <kbd>↑</kbd>/<kbd>↓</kbd> 사다리·로프와 <kbd>←</kbd>/<kbd>→</kbd> 좌·우 땅 파기 함정으로 공략합니다!</li>
+        <li><strong>🎁 2·3층 히든 박스 워프 (인베이더 &amp; 갤럭시):</strong> 2층과 3층 바닥에서 보라·금빛으로 은은하게 반짝이는 벽돌을 파면 <strong>히든 박스(?)</strong>가 나타납니다! 획득 후 <strong>2층 스페이스 인베이더</strong> / <strong>3층 갤럭시 편대 슈팅</strong>을 클리어하면 위층으로 바로 공간이동(워프)합니다.</li>
+        <li><strong>🧱 최상층 탈출 테트리스 관문:</strong> 모든 금괴를 모은 뒤 최상층 황금 탈출 사다리(<kbd>S</kbd>) 꼭대기에 올라가면 <strong>테트리스 최종 관문</strong>이 열리며, 목표 줄을 클리어하면 다음 판으로 넘어갑니다!</li>
+      </ul>
+      <div class="dialog-footer">
+        <form method="dialog">
+          <button type="submit" class="primary-btn" autofocus>닫기</button>
+        </form>
+      </div>
+    </dialog>
+
+    <script type="module" src="./game3d.js"></script>
+  </body>
+</html>

@@ -1,0 +1,4502 @@
+/**
+ * games/lode-runner-cube-3d/game3d.js
+ * ============================================================================
+ * Lode Runner: Cube 3D — 2단계: 플레이어 3D 물리 & 4방향 땅 파기 엔진
+ * ----------------------------------------------------------------------------
+ * [1단계 기반 + 2단계 핵심 구현 항목]
+ * 1. 60Hz 고정 타임스텝(FIXED_DT = 1/60) 3D 물리 엔진:
+ *    - 카메라 방위각(yawStep) 기준 WASD 4방향 상대 이동 + 코너링 자동 정렬
+ *    - 360° 3D 사다리 오르기/내리기(↑/↓ 또는 R/F) + 최상단 무정체 완전 등반
+ *    - X/Z/+ 교차 에너지 로프 매달리기, 축 안전 가드 레일, 아래 키(↓/F) 낙하
+ *    - 중력 낙하(FALL) + 바닥/사다리 경계 틈새 없는 지지 판정 + 실시간 드롭 링
+ * 2. 4방향 땅 파기(Space / Z / Enter) & 구멍 재생 시스템:
+ *    - 시선 방향(앞/뒤/좌/우) 앞 발밑 1칸 벽돌 굴착 + 시안 레이저 빔 & 파편 VFX
+ *    - 5.2초 구멍 타이머 + 마지막 1.35초 경고 깜빡임 + 벽돌 복원 및 압사 판정
+ * 3. 금괴 수집, 옥상 탈출 광선 사다리(S) 활성화, 스테이지 클리어 & 오버레이:
+ *    - 모든 금괴 획득 시 탈출 사다리 발광·빛기둥 오픈 → 옥상 위로 탈출 시 클리어
+ *    - 관절형 3D 캐릭터 걷기/등반/로프/낙하/굴착 모션 + GameAudio 효과음 완전 연동
+ *    - 모바일 터치 전용 듀얼 컨트롤 패드(좌 4방향 + 우 오르기/내리기/땅 파기)
+ * ============================================================================
+ */
+
+import * as THREE from 'three';
+import {
+  TILE3D,
+  CHAPTER_THEMES_3D,
+  PROTOTYPE_STAGES_3D,
+  getChapterTheme3DByIndex,
+  parseStage3D
+} from './levels3d.js';
+import { RetroArcadeManager, playRetroSfx } from './minigames.js';
+
+/** 히든 박스(?) 전용 네온 텍스처 생성 (2층: 인베이더 그린/퍼플, 3층: 갤럭시 마젠타/시안) */
+function createHiddenBoxTexture(gameType) {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const isGalaga = gameType === 'GALAGA';
+
+  const grad = ctx.createLinearGradient(0, 0, 128, 128);
+  grad.addColorStop(0, isGalaga ? '#701a75' : '#3b0764');
+  grad.addColorStop(1, isGalaga ? '#db2777' : '#6d28d9');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+
+  ctx.strokeStyle = isGalaga ? '#38bdf8' : '#fde047';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(8, 8, 112, 112);
+
+  ctx.fillStyle = isGalaga ? '#e0f2fe' : '#fef08a';
+  ctx.font = '900 72px "JetBrains Mono", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('?', 64, 68);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** 4방위 각도 표시 (상단 HUD 1줄 유지용 간결 라벨) */
+const COMPASS_LABELS = ['45°', '135°', '225°', '315°'];
+
+/** 4방향 단위 벡터 테이블 (남/서/북/동) */
+const CARDINAL_DIRS = [
+  { key: 'south', dx: 0, dz: 1, label: '앞 (+Z)', compass: '남 (S)' },
+  { key: 'west', dx: -1, dz: 0, label: '좌 (-X)', compass: '서 (W)' },
+  { key: 'north', dx: 0, dz: -1, label: '뒤 (-Z)', compass: '북 (N)' },
+  { key: 'east', dx: 1, dz: 0, label: '우 (+X)', compass: '동 (E)' }
+];
+
+/**
+ * 1층 완전 1인칭(0° 울펜슈타인) 전용 반시계 90° 순서 방향 테이블
+ * - Three.js 오른손 좌표계(Y-Up)에서 yaw = step * (PI / 2)일 때
+ *   바라보는 방향 벡터가 (sin(yaw), 0, cos(yaw))와 100% 일치합니다.
+ * - 왼쪽 회전(←/A): fpsStep + 1, 오른쪽 회전(→/D): fpsStep - 1
+ */
+const FPS_DIRS = [
+  CARDINAL_DIRS[0], // step 0 (yaw=0):      south (0, +1)
+  CARDINAL_DIRS[3], // step 1 (yaw=+PI/2):  east  (+1, 0)
+  CARDINAL_DIRS[2], // step 2 (yaw=+PI):    north (0, -1)
+  CARDINAL_DIRS[1] // step 3 (yaw=+3PI/2): west  (-1, 0)
+];
+
+/**
+ * 2층 이상 바닥/벽돌 앞에 띄우는 3D 홀로그램 키캡(W/A/S/D/↑/↓) 캔버스 텍스처 생성
+ */
+function createKeyBadgeTexture(label, variant = 'active') {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+
+  const palettes = {
+    active: { bg: 'rgba(6, 24, 54, 0.88)', border: '#38bdf8', glow: 'rgba(0, 240, 255, 0.65)', text: '#f8fafc' },
+    caution: { bg: 'rgba(48, 26, 6, 0.88)', border: '#fbbf24', glow: 'rgba(251, 191, 36, 0.6)', text: '#fef08a' },
+    blocked: { bg: 'rgba(15, 23, 42, 0.65)', border: 'rgba(148, 163, 184, 0.5)', glow: 'rgba(0,0,0,0)', text: '#94a3b8' },
+    climb: { bg: 'rgba(44, 32, 4, 0.92)', border: '#facc15', glow: 'rgba(250, 204, 21, 0.8)', text: '#fef9c3' }
+  };
+  const pal = palettes[variant] || palettes.active;
+
+  // 둥근 사각형 키캡 그리기
+  const pad = 16;
+  const size = 128 - pad * 2;
+  const radius = 22;
+  ctx.save();
+  ctx.shadowColor = pal.glow;
+  ctx.shadowBlur = 14;
+  ctx.fillStyle = pal.bg;
+  ctx.strokeStyle = pal.border;
+  ctx.lineWidth = 6;
+
+  ctx.beginPath();
+  ctx.moveTo(pad + radius, pad);
+  ctx.lineTo(pad + size - radius, pad);
+  ctx.quadraticCurveTo(pad + size, pad, pad + size, pad + radius);
+  ctx.lineTo(pad + size, pad + size - radius);
+  ctx.quadraticCurveTo(pad + size, pad + size, pad + size - radius, pad + size);
+  ctx.lineTo(pad + radius, pad + size);
+  ctx.quadraticCurveTo(pad, pad + size, pad, pad + size - radius);
+  ctx.lineTo(pad, pad + radius);
+  ctx.quadraticCurveTo(pad, pad, pad + radius, pad);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // 선명한 중앙 키 문자
+  ctx.fillStyle = pal.text;
+  ctx.font = '900 58px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 64, 67);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * 90° 오빗 카메라 단계(yawStep: 0~3)별 WASD -> 3D 월드 4방향 1:1 직교 매핑 테이블
+ * - 45° 쿼터뷰에서 sin/cos 동률로 축이 겹치는 문제를 원천 차단합니다.
+ * - 매 단계마다 W(↗), D(↘), S(↙), A(↖)가 서로 정확히 직교하는 4개 축에 매핑됩니다.
+ */
+const CAMERA_DIR_TABLE = [
+  // yawStep 0 (45°, 카메라 +X/+Z): W=-Z(↗), D=+X(↘), S=+Z(↙), A=-X(↖)
+  { up: CARDINAL_DIRS[2], right: CARDINAL_DIRS[3], down: CARDINAL_DIRS[0], left: CARDINAL_DIRS[1] },
+  // yawStep 1 (135°, 카메라 +X/-Z): W=-X(↗), D=-Z(↘), S=+X(↙), A=+Z(↖)
+  { up: CARDINAL_DIRS[1], right: CARDINAL_DIRS[2], down: CARDINAL_DIRS[3], left: CARDINAL_DIRS[0] },
+  // yawStep 2 (225°, 카메라 -X/-Z): W=+Z(↗), D=-X(↘), S=-Z(↙), A=+X(↖)
+  { up: CARDINAL_DIRS[0], right: CARDINAL_DIRS[1], down: CARDINAL_DIRS[2], left: CARDINAL_DIRS[3] },
+  // yawStep 3 (315°, 카메라 -X/+Z): W=+X(↗), D=+Z(↘), S=-X(↙), A=-Z(↖)
+  { up: CARDINAL_DIRS[3], right: CARDINAL_DIRS[0], down: CARDINAL_DIRS[1], left: CARDINAL_DIRS[2] }
+];
+
+/** 각 90° 오빗 스텝(0~3)의 카메라 위치 방향 단위 벡터 (자동 시야 회전 계산용) */
+const YAW_STEP_VECTORS = [
+  { x: Math.SQRT1_2, z: Math.SQRT1_2 }, // 0 (45°): +X, +Z 앞우측
+  { x: Math.SQRT1_2, z: -Math.SQRT1_2 }, // 1 (135°): +X, -Z 뒤우측
+  { x: -Math.SQRT1_2, z: -Math.SQRT1_2 }, // 2 (225°): -X, -Z 뒤좌측
+  { x: -Math.SQRT1_2, z: Math.SQRT1_2 } // 3 (315°): -X, +Z 앞좌측
+];
+
+/** 플레이어 물리 상태 한글 표시 테이블 */
+const STATE_LABELS = {
+  IDLE: '대기',
+  WALK: '이동',
+  CLIMB: '사다리',
+  ROPE: '로프',
+  FALL: '낙하',
+  DIG: '땅 파기',
+  DEAD: '압사'
+};
+
+/** 60Hz 고정 물리 및 지형 정찰(Preview) 상수 */
+const FIXED_DT = 1 / 60;
+const PLAYER_SPEED = 4.8; // 수평 이동 속도 (칸/초)
+const CLIMB_SPEED = 3.85; // 사다리 오르기/내리기 속도 (칸/초)
+const FALL_SPEED = 7.4; // 중력 낙하 속도 (칸/초)
+const ALIGN_SPEED = 12.5; // 코너링/사다리/낙하 시 격자 중앙 정렬 속도
+const DIG_LOCK_TIME = 0.22; // 땅 파기 모션 잠금 시간 (초)
+const HOLE_DURATION = 5.2; // 파인 구멍 유지 시간 (초)
+const HOLE_WARN_TIME = 1.35; // 벽돌 복원 경고 깜빡임 구간 (초)
+const INITIAL_LIVES = 5;
+const PREVIEW_DURATION = 6.0; // 게임 시작 전 3D 지형 파악(정찰) 기본 시간 (초)
+const POWER_MODE_DURATION = 6.5; // 금괴 획득 시 빨간 팩맨 파워 모드 지속 시간 (초)
+const POWER_WARN_TIME = 1.8; // 파워 모드 종료 직전 깜빡임 경고 구간 (초)
+const POWER_SPEED_MULT = 1.42; // 파워 모드 플레이어 이동 속도 부스트 배율 (+42%)
+const GUARD_PATROL_SPEED = 2.65; // 일반 상태 가드 미로 순찰 속도 (칸/초)
+const GUARD_FLEE_SPEED = 2.2; // 파워 모드 중 겁먹고 도망치는 가드 속도 (칸/초)
+const GUARD_RESPAWN_TIME = 6.0; // 먹힌 가드가 스폰 지점에 재등장하기까지의 시간 (초)
+
+/** 3D 정수 좌표를 Map 키 문자열로 변환 */
+function voxelKey(x, y, z) {
+  return `${x},${y},${z}`;
+}
+
+/** 값을 목표값 쪽으로 최대 maxDelta만큼 부드럽게 이동 */
+function moveTowards(current, target, maxDelta) {
+  if (Math.abs(target - current) <= maxDelta) return target;
+  return current + Math.sign(target - current) * maxDelta;
+}
+
+/**
+ * 외부 HDR 파일 없이도 금속·벽돌 재질이 어둡게 죽지 않도록
+ * 프로시저럴 스튜디오 환경맵(IBL)을 생성합니다.
+ */
+function createStudioEnvMap(renderer) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x1b2d52);
+
+  const ceilingLight = new THREE.Mesh(
+    new THREE.PlaneGeometry(24, 24),
+    new THREE.MeshBasicMaterial({ color: 0xe2f1ff, side: THREE.DoubleSide })
+  );
+  ceilingLight.position.set(0, 12, 0);
+  ceilingLight.rotation.x = Math.PI / 2;
+  envScene.add(ceilingLight);
+
+  const leftPanel = new THREE.Mesh(
+    new THREE.PlaneGeometry(18, 12),
+    new THREE.MeshBasicMaterial({ color: 0x93c5fd, side: THREE.DoubleSide })
+  );
+  leftPanel.position.set(-14, 4, 6);
+  leftPanel.rotation.y = Math.PI / 2.3;
+  envScene.add(leftPanel);
+
+  const rightPanel = new THREE.Mesh(
+    new THREE.PlaneGeometry(18, 12),
+    new THREE.MeshBasicMaterial({ color: 0xfde68a, side: THREE.DoubleSide })
+  );
+  rightPanel.position.set(14, 4, -6);
+  rightPanel.rotation.y = -Math.PI / 2.3;
+  envScene.add(rightPanel);
+
+  const rt = pmrem.fromScene(envScene, 0.04);
+  pmrem.dispose();
+  return rt.texture;
+}
+
+/**
+ * 2단 조적 벽돌 컬러맵 & 범프맵을 캔버스로 절차 생성합니다.
+ */
+function createBrickTextures(theme) {
+  const size = 256;
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const ctx = colorCanvas.getContext('2d');
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bctx = bumpCanvas.getContext('2d');
+
+  const baseColor = new THREE.Color(theme.brickHex);
+  const mortarColor = new THREE.Color(theme.brickMortarHex);
+  const hiColor = baseColor.clone().offsetHSL(0, 0.02, 0.14);
+  const loColor = baseColor.clone().offsetHSL(0, 0, -0.09);
+
+  // 줄눈 배경
+  ctx.fillStyle = `#${mortarColor.getHexString()}`;
+  ctx.fillRect(0, 0, size, size);
+  bctx.fillStyle = '#252525';
+  bctx.fillRect(0, 0, size, size);
+
+  const rows = 4;
+  const rowH = size / rows;
+  const gap = 8;
+
+  for (let r = 0; r < rows; r += 1) {
+    const offset = r % 2 === 0 ? 0 : size / 4;
+    const cols = 2;
+    const brickW = size / cols;
+
+    for (let c = -1; c <= cols; c += 1) {
+      const bx = c * brickW + offset + gap / 2;
+      const by = r * rowH + gap / 2;
+      const bw = brickW - gap;
+      const bh = rowH - gap;
+
+      const grad = ctx.createLinearGradient(bx, by, bx, by + bh);
+      grad.addColorStop(0, `#${hiColor.getHexString()}`);
+      grad.addColorStop(0.55, `#${baseColor.getHexString()}`);
+      grad.addColorStop(1, `#${loColor.getHexString()}`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(bx, by, bw, bh);
+
+      // 상단 미세 하이라이트 테두리
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+      ctx.fillRect(bx + 2, by + 2, bw - 4, 4);
+
+      // 범프맵 (돌출 벽돌)
+      bctx.fillStyle = '#dcdcdc';
+      bctx.fillRect(bx, by, bw, bh);
+      bctx.strokeStyle = '#999999';
+      bctx.lineWidth = 3;
+      bctx.strokeRect(bx + 1.5, by + 1.5, bw - 3, bh - 3);
+    }
+  }
+
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = 4;
+
+  return { map, bumpMap };
+}
+
+/**
+ * 파괴 불가능한 티타늄 장갑 블록(4코너 리벳 + X 보강 프레임) 텍스처를 생성합니다.
+ */
+function createSolidTextures(theme) {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bctx = bumpCanvas.getContext('2d');
+
+  const base = new THREE.Color(theme.solidHex);
+  const edge = new THREE.Color(theme.solidEdgeHex);
+  const dark = base.clone().offsetHSL(0, 0, -0.18);
+
+  const grad = ctx.createLinearGradient(0, 0, size, size);
+  grad.addColorStop(0, `#${base.clone().offsetHSL(0, 0, 0.08).getHexString()}`);
+  grad.addColorStop(1, `#${dark.getHexString()}`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  bctx.fillStyle = '#888888';
+  bctx.fillRect(0, 0, size, size);
+
+  // 외곽 베벨 프레임
+  ctx.strokeStyle = `#${edge.getHexString()}`;
+  ctx.lineWidth = 14;
+  ctx.strokeRect(7, 7, size - 14, size - 14);
+
+  bctx.strokeStyle = '#ededed';
+  bctx.lineWidth = 14;
+  bctx.strokeRect(7, 7, size - 14, size - 14);
+
+  // X자 대각 보강 리브
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.moveTo(28, 28);
+  ctx.lineTo(size - 28, size - 28);
+  ctx.moveTo(size - 28, 28);
+  ctx.lineTo(28, size - 28);
+  ctx.stroke();
+
+  bctx.strokeStyle = '#cfcfcf';
+  bctx.lineWidth = 10;
+  bctx.beginPath();
+  bctx.moveTo(28, 28);
+  bctx.lineTo(size - 28, size - 28);
+  bctx.moveTo(size - 28, 28);
+  bctx.lineTo(28, size - 28);
+  bctx.stroke();
+
+  // 4코너 리벳 볼트
+  const rivets = [
+    [34, 34],
+    [size - 34, 34],
+    [34, size - 34],
+    [size - 34, size - 34]
+  ];
+  for (const [rx, ry] of rivets) {
+    ctx.fillStyle = `#${edge.getHexString()}`;
+    ctx.beginPath();
+    ctx.arc(rx, ry, 9, 0, Math.PI * 2);
+    ctx.fill();
+
+    bctx.fillStyle = '#ffffff';
+    bctx.beginPath();
+    bctx.arc(rx, ry, 9, 0, Math.PI * 2);
+    bctx.fill();
+  }
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = 4;
+
+  return { map, bumpMap };
+}
+
+/**
+ * 3D 큐브 하단 받침대(Pedestal)용 네온 그리드 텍스처를 생성합니다.
+ */
+function createPedestalGridTexture(theme) {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = `#${new THREE.Color(theme.pedestalHex).getHexString()}`;
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.strokeStyle = theme.gridLineCss;
+  ctx.lineWidth = 2;
+  const cells = 12;
+  const step = size / cells;
+  for (let i = 0; i <= cells; i += 1) {
+    const pos = i * step;
+    ctx.beginPath();
+    ctx.moveTo(pos, 0);
+    ctx.lineTo(pos, size);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(0, pos);
+    ctx.lineTo(size, pos);
+    ctx.stroke();
+  }
+
+  // 외곽 발광 보더
+  ctx.strokeStyle = theme.primaryCss;
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, size - 8, size - 8);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Safari 등 <dialog closedby="any"> 미지원 브라우저용 경량 라이트 디스미스 폴백
+ */
+function installDialogLightDismissFallback() {
+  if ('closedBy' in HTMLDialogElement.prototype) return;
+  const isOutside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (e) => {
+      pressedOutside = isOutside(e, dialog);
+    });
+    dialog.addEventListener('pointerup', (e) => {
+      if (pressedOutside && isOutside(e, dialog)) {
+        dialog.close();
+      }
+    });
+  }
+}
+
+class Cube3DWorldEngine {
+  constructor() {
+    this.canvas = document.getElementById('cube-canvas');
+    this.stageDialog = document.getElementById('stage-dialog');
+    this.helpDialog = document.getElementById('help-dialog');
+    this.statusBanner = document.getElementById('status-banner');
+    this.overlay = document.getElementById('game-overlay');
+    this.overlayBadge = document.getElementById('overlay-badge');
+    this.overlayTitle = document.getElementById('overlay-title');
+    this.overlayDesc = document.getElementById('overlay-desc');
+    this.overlayPrimaryBtn = document.getElementById('overlay-primary-btn');
+    this.overlaySecondaryBtn = document.getElementById('overlay-secondary-btn');
+    this.previewBar = document.getElementById('preview-bar');
+    this.previewCountdownEl = document.getElementById('preview-countdown');
+    this.fpsHudEl = document.getElementById('fps-hud');
+    this.fpsCompassEl = document.getElementById('fps-compass');
+    this.fpsLadderHintEl = document.getElementById('fps-ladder-hint');
+    this.radarWrapEl = document.getElementById('maze-radar-wrap');
+    this.radarTitleEl = document.getElementById('radar-title');
+    this.radarCanvas = document.getElementById('maze-radar');
+    this.radarCtx = this.radarCanvas ? this.radarCanvas.getContext('2d') : null;
+    this.powerVignetteEl = document.getElementById('power-vignette');
+    this.powerHudBarEl = document.getElementById('power-hud-bar');
+    this.powerHudTimeEl = document.getElementById('power-hud-time');
+    this.powerHudFillEl = document.getElementById('power-hud-fill');
+    this.desktopHintEl = document.getElementById('desktop-hint-bar');
+    this.bannerTimer = null;
+
+    // 게임 진행 상태 ('PREVIEW' | 'PLAYING' | 'PAUSED' | 'DEAD' | 'CLEAR' | 'GAME_OVER')
+    this.currentStageNum = 1;
+    this.mode = 'PREVIEW';
+    this.previewTimer = PREVIEW_DURATION;
+    this.previewManualControl = false;
+    this.score = 0;
+    this.lives = INITIAL_LIVES;
+    this.collectedGold = 0;
+    this.totalGold = 0;
+    this.escapeActive = false;
+
+    // 팩맨 스타일 파워 모드(금괴 획득 시 빨간색 변신 + 속도 부스트 + 가드 먹기!)
+    this.powerTimer = 0;
+    this.powerCombo = 0;
+    this.eatenGuardsCount = 0;
+
+    this.themeOverrideIndex = null;
+    this.activeTheme = CHAPTER_THEMES_3D[0];
+    this.levelData = null;
+
+    // 층별 자동 진화 카메라 상태 (1층 0° 완전 1인칭 → 2층 15° → 3층 45° → 4층 60°)
+    this.currentFloorIndex = 0;
+    this.isFirstPerson = false; // PREVIEW 중에는 false(외부 조망), PLAYING 1층에서 true!
+    this.fpsStep = 2; // FPS_DIRS 인덱스 (연속 누적해 360° 경계 플립 방지)
+    this.targetFpsYaw = Math.PI;
+    this.currentFpsYaw = Math.PI;
+    this.currentFov = 42;
+    this.targetFov = 42;
+
+    // 3인칭 90° 오빗 카메라 상태
+    this.yawStep = 0; // 0, 1, 2, 3 -> 45°, 135°, 225°, 315°
+    this.targetYaw = Math.PI / 4;
+    this.currentYaw = Math.PI / 4;
+    this.highAngleOverride = false; // V 키로 수동 60° 전체 조망 임시 토글
+    this.targetPitch = THREE.MathUtils.degToRad(34);
+    this.currentPitch = THREE.MathUtils.degToRad(34);
+    this.targetDistance = 19.5;
+    this.currentDistance = 19.5;
+    this.baseCameraTarget = new THREE.Vector3(0, 2.4, 0);
+    this.cameraTarget = new THREE.Vector3(0, 2.4, 0);
+    this.smoothCamPos = new THREE.Vector3(14, 12, 14);
+    this.smoothCamLook = new THREE.Vector3(0, 2.4, 0);
+    this.camBlendReady = false;
+
+    // 1층 1인칭 전 방향키 자동 전진(팩맨 스타일) & 교차로 코너 선입력 버퍼
+    this.fpsHeldKeys = new Set();
+    this.pendingFpsTurn = null; // { delta: 1 | -1, timer: number }
+
+    // 2층 이상 바닥/벽돌 앞 3D WASD 홀로그램 키 배지 풀
+    this.wasdGuideGroup = null;
+    this.wasdSprites = {};
+    this.keyBadgeTextures = {};
+
+    // 스마트 자동 오빗 카메라 (2층 이상에서 안 보이는 면으로 이동 시 자동 90° 회전)
+    this.autoOrbitEnabled = true;
+    this.autoOrbitHoldTime = 0;
+    this.autoOrbitCooldown = 0;
+    this.lastFadedCount = 0;
+    // 회전 중 누르고 있던 이동 키의 월드 방향을 잠금 유지
+    this.latchedScreenDir = null;
+    this.latchedWorldDir = null;
+
+    // 스마트 시야 확보 (Auto-Cutaway) & 벽돌/구멍 관리
+    this.autoCutawayEnabled = true;
+    this.brickRecords = [];
+    this.brickMap = new Map(); // voxelKey(x,y,z) -> brickRecord
+    this.dugHoles = new Map(); // voxelKey(x,y,z) -> { x, y, z, timer, maxTimer, brickRec, holeFrame }
+
+    // 2단계 플레이어 3D 물리 객체
+    this.player = {
+      x: 1,
+      y: 1,
+      z: 7,
+      state: 'IDLE',
+      facing: CARDINAL_DIRS[0],
+      digTimer: 0,
+      dropThroughTimer: 0,
+      animTime: 0,
+      wasFalling: false
+    };
+    this.playerRig = null; // { root, parts }
+    this.playerDropRing = null;
+    this.digPreviewGroup = null;
+    this.currentDigTarget = { valid: false, x: 0, y: 0, z: 0 };
+
+    // 씬 오브젝트 컬렉션
+    this.goldItems = [];
+    this.hiddenBoxes = []; // 2·3층 바닥 벽돌에 숨겨진 미니게임 워프 박스
+    this.warpBeams = []; // 공간이동 시 출력되는 3D 워프 빛기둥 VFX
+    this.guardRecords = [];
+    this.escapeEntries = [];
+    this.activeLasers = [];
+    this.particles = [];
+
+    // 레트로 아케이드 미니게임 오버레이 관리자 (인베이더 / 갤럭시 / 테트리스)
+    this.arcade = new RetroArcadeManager();
+
+    // 실시간 입력 상태 (키보드 + 모바일 터치 패드 통합)
+    this.keys = {
+      up: false,
+      down: false,
+      left: false,
+      right: false,
+      climbUp: false,
+      climbDown: false
+    };
+    this.touchKeys = {
+      up: false,
+      down: false,
+      left: false,
+      right: false,
+      climbUp: false,
+      climbDown: false
+    };
+    // 'left' | 'right' | 'front' | null (← 좌파기, → 우파기, Space 앞파기)
+    this.digQueuedMode = null;
+
+    // 60Hz 고정 타임스텝 누적기
+    this.accumulator = 0;
+
+    // 마우스 드래그 / 모바일 스와이프 회전 제어 상태
+    this.dragState = {
+      active: false,
+      pointerId: null,
+      startX: 0,
+      lastX: 0,
+      accumulatedDx: 0
+    };
+
+    // 임시 재사용 벡터
+    this._tmpCamToPlayer = new THREE.Vector3();
+    this._tmpCamToBrick = new THREE.Vector3();
+    this._tmpClosest = new THREE.Vector3();
+    this._tmpTargetPos = new THREE.Vector3();
+    this._tmpDesiredCamPos = new THREE.Vector3();
+    this._tmpDesiredLook = new THREE.Vector3();
+
+    this._initRendererAndScene();
+    this._initSharedGeometries();
+    this._initKeyBadgeTextures();
+    this._initHiddenBoxAssets();
+    this._initTexturesAndMaterials(this.activeTheme);
+    this._bindUI();
+    this._bindInput();
+    this.loadStage(1, { resetLives: true });
+
+    this.clock = new THREE.Clock();
+    this._animate = this._animate.bind(this);
+    requestAnimationFrame(this._animate);
+
+    // 자동화 테스트/디버그용 경량 핸들 노출
+    window.__cube3D = {
+      getState: () => {
+        const fp = this._getCurrentFloorProfile();
+        return {
+          stageNumber: this.currentStageNum,
+          mode: this.mode,
+          previewTimer: Number(this.previewTimer.toFixed(2)),
+          themeId: this.activeTheme.id,
+          currentFloor: fp ? fp.floorNumber : 1,
+          floorLabel: fp ? fp.label : '1F · 0°',
+          pitchDeg: fp ? (this.highAngleOverride ? 60 : fp.pitchDeg) : 0,
+          isFirstPerson: this.isFirstPerson,
+          wasdGuideVisible: Boolean(this.wasdGuideGroup && this.wasdGuideGroup.visible),
+          yawStep: this.yawStep,
+          fpsStep: ((this.fpsStep % 4) + 4) % 4,
+          autoOrbitEnabled: this.autoOrbitEnabled,
+          autoCutawayEnabled: this.autoCutawayEnabled,
+          fadedBrickCount: this.brickRecords.filter((b) => b.isFaded).length,
+          player: {
+            x: Number(this.player.x.toFixed(3)),
+            y: Number(this.player.y.toFixed(3)),
+            z: Number(this.player.z.toFixed(3)),
+            state: this.player.state,
+            facing: this.player.facing.label
+          },
+          digTarget: { ...this.currentDigTarget },
+          collectedGold: this.collectedGold,
+          totalGold: this.totalGold,
+          escapeActive: this.escapeActive,
+          hiddenBoxes: this.hiddenBoxes.map((hb) => ({
+            id: hb.id,
+            x: hb.x,
+            y: hb.y,
+            z: hb.z,
+            floorNumber: hb.floorNumber,
+            gameType: hb.gameType,
+            revealed: hb.revealed,
+            consumed: hb.consumed,
+            warpTarget: hb.warpTarget
+          })),
+          tetrisTargetLines: this.levelData?.tetrisTargetLines || 2,
+          powerActive: this.powerTimer > 0,
+          powerTimer: Number(this.powerTimer.toFixed(2)),
+          powerCombo: this.powerCombo,
+          eatenGuardsCount: this.eatenGuardsCount,
+          dugHoleCount: this.dugHoles.size,
+          score: this.score,
+          lives: this.lives,
+          guardCount: this.guardRecords.filter((g) => !g.eaten).length
+        };
+      },
+      rotateStep: (delta) => this.rotateCameraByStep(delta),
+      rotateFps: (delta) => this.rotateFpsByStep(delta),
+      loadStage: (num, opts) => this.loadStage(num, opts),
+      startNow: () => this.startPlayingFromPreview(),
+      dig: (side = 'front') => this.tryDigByMode(side),
+      teleportPlayer: (x, y, z) => {
+        this.player.x = x;
+        this.player.y = y;
+        this.player.z = z;
+        this._syncFloorProfileFromY(true);
+      },
+      setTouchKey: (key, pressed) => {
+        if (key in this.touchKeys) this.touchKeys[key] = Boolean(pressed);
+      },
+      stepFrames: (count) => {
+        for (let i = 0; i < count; i += 1) this._stepPhysics(FIXED_DT);
+      },
+      // 검증/테스트용 보조 메서드: 모든 금괴 즉시 수집(탈출 사다리 오픈 확인)
+      collectAllGoldForTest: () => {
+        for (const g of this.goldItems) {
+          if (!g.collected) {
+            g.collected = true;
+            g.group.visible = false;
+            this.collectedGold += 1;
+          }
+        }
+        if (!this.escapeActive) this._activateEscapeLadders();
+        this._syncHUD();
+      }
+    };
+  }
+
+  /**
+   * 1. WebGL 렌더러, PMREM 환경맵, 3점 조명 초기화
+   */
+  _initRendererAndScene() {
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.18;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(this.activeTheme.bgHex);
+    this.scene.fog = new THREE.FogExp2(this.activeTheme.fogHex, 0.011);
+
+    // 스튜디오 환경맵(IBL) 적용 → 금속/벽돌 암전 완벽 방지
+    this.envTexture = createStudioEnvMap(this.renderer);
+    this.scene.environment = this.envTexture;
+
+    this.camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.08, 160);
+
+    // 3점 + 환경 조명
+    this.hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x1e293b, 0.98);
+    this.scene.add(this.hemiLight);
+
+    this.dirLight = new THREE.DirectionalLight(0xffffff, 1.35);
+    this.dirLight.position.set(13, 22, 15);
+    this.dirLight.castShadow = true;
+    this.dirLight.shadow.mapSize.set(1024, 1024);
+    this.dirLight.shadow.camera.near = 2;
+    this.dirLight.shadow.camera.far = 56;
+    const shadowBound = 14;
+    this.dirLight.shadow.camera.left = -shadowBound;
+    this.dirLight.shadow.camera.right = shadowBound;
+    this.dirLight.shadow.camera.top = shadowBound;
+    this.dirLight.shadow.camera.bottom = -shadowBound;
+    this.dirLight.shadow.bias = -0.0006;
+    this.scene.add(this.dirLight);
+
+    this.fillLight = new THREE.DirectionalLight(0x93c5fd, 0.65);
+    this.fillLight.position.set(-14, 11, -12);
+    this.scene.add(this.fillLight);
+
+    this.accentPointLight = new THREE.PointLight(this.activeTheme.primaryHex, 1.25, 32);
+    this.accentPointLight.position.set(0, 10, 0);
+    this.scene.add(this.accentPointLight);
+
+    // 1층 완전 1인칭 미로 탐험용 플레이어 헤드라이트 (좁은 복도 시인성 극대화)
+    this.playerTorchLight = new THREE.PointLight(0xe0f2fe, 0, 9.5, 1.4);
+    this.scene.add(this.playerTorchLight);
+
+    // 스테이지 오브젝트 루트 그룹
+    this.worldGroup = new THREE.Group();
+    this.scene.add(this.worldGroup);
+
+    this._handleResize();
+    window.addEventListener('resize', () => this._handleResize());
+  }
+
+  _handleResize() {
+    const parent = this.canvas.parentElement;
+    if (!parent) return;
+    const w = Math.max(320, parent.clientWidth);
+    const h = Math.max(240, parent.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h, false);
+  }
+
+  /**
+   * 2. 공용 3D 지오메트리 풀 (메모리 절약 및 60fps 최적화)
+   */
+  _initSharedGeometries() {
+    this.geo = {
+      brickBox: new THREE.BoxGeometry(0.96, 0.96, 0.96),
+      brickEdge: new THREE.EdgesGeometry(new THREE.BoxGeometry(0.97, 0.97, 0.97)),
+      brickCap: new THREE.BoxGeometry(0.97, 0.08, 0.97),
+      solidBox: new THREE.BoxGeometry(0.98, 0.98, 0.98),
+      solidEdge: new THREE.EdgesGeometry(new THREE.BoxGeometry(0.99, 0.99, 0.99)),
+      ladderRail: new THREE.CylinderGeometry(0.04, 0.04, 1.0, 8),
+      ladderRing: new THREE.BoxGeometry(0.46, 0.045, 0.46),
+      ropeBarX: new THREE.CylinderGeometry(0.045, 0.045, 1.0, 10),
+      ropeBarZ: new THREE.CylinderGeometry(0.045, 0.045, 1.0, 10),
+      ropeNode: new THREE.OctahedronGeometry(0.12, 0),
+      goldGem: new THREE.OctahedronGeometry(0.28, 0),
+      goldHalo: new THREE.TorusGeometry(0.36, 0.024, 8, 24),
+      hiddenBox: new THREE.BoxGeometry(0.54, 0.54, 0.54),
+      hiddenHalo: new THREE.TorusGeometry(0.42, 0.03, 8, 24),
+      hiddenHintRing: new THREE.RingGeometry(0.26, 0.42, 24),
+      warpBeam: new THREE.CylinderGeometry(0.32, 0.52, 5.2, 16, 1, true),
+      dropRing: new THREE.RingGeometry(0.24, 0.37, 24),
+      digFrame: new THREE.EdgesGeometry(new THREE.BoxGeometry(1.03, 1.03, 1.03)),
+      digGlow: new THREE.BoxGeometry(0.98, 0.12, 0.98),
+      holeFrame: new THREE.EdgesGeometry(new THREE.BoxGeometry(0.92, 0.92, 0.92)),
+      laserBeam: new THREE.CylinderGeometry(0.045, 0.085, 1.0, 8),
+      escapeBeam: new THREE.CylinderGeometry(0.24, 0.38, 4.2, 12, 1, true),
+      particleCube: new THREE.BoxGeometry(0.13, 0.13, 0.13),
+      // 캐릭터 & 가드 파츠
+      charTorso: new THREE.BoxGeometry(0.38, 0.42, 0.28),
+      charHead: new THREE.BoxGeometry(0.32, 0.3, 0.3),
+      charVisor: new THREE.BoxGeometry(0.24, 0.1, 0.06),
+      charLimb: new THREE.BoxGeometry(0.12, 0.32, 0.12),
+      beacon: new THREE.SphereGeometry(0.08, 10, 10)
+    };
+    this.geo.ropeBarX.rotateZ(Math.PI / 2);
+    this.geo.ropeBarZ.rotateX(Math.PI / 2);
+    this.geo.dropRing.rotateX(-Math.PI / 2);
+    this.geo.hiddenHintRing.rotateX(-Math.PI / 2);
+  }
+
+  /**
+   * 2-B2. 히든 박스 & 공간이동 워프 전용 재질 초기화 (테마 독립)
+   */
+  _initHiddenBoxAssets() {
+    const texInvaders = createHiddenBoxTexture('INVADERS');
+    const texGalaga = createHiddenBoxTexture('GALAGA');
+    this.hiddenAssets = {
+      matInvaders: new THREE.MeshStandardMaterial({
+        map: texInvaders,
+        emissive: 0x7c3aed,
+        emissiveIntensity: 0.45,
+        roughness: 0.25,
+        metalness: 0.35
+      }),
+      matGalaga: new THREE.MeshStandardMaterial({
+        map: texGalaga,
+        emissive: 0xdb2777,
+        emissiveIntensity: 0.5,
+        roughness: 0.25,
+        metalness: 0.35
+      }),
+      matHaloInvaders: new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.85
+      }),
+      matHaloGalaga: new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.88
+      }),
+      matHintInvaders: new THREE.MeshBasicMaterial({
+        color: 0xc084fc,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      }),
+      matHintGalaga: new THREE.MeshBasicMaterial({
+        color: 0xf472b6,
+        transparent: true,
+        opacity: 0.58,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      }),
+      matWarpBeam: new THREE.MeshBasicMaterial({
+        color: 0xa855f7,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      })
+    };
+  }
+
+  /**
+   * 2-B. 2층 이상 바닥/벽돌 앞 3D W/A/S/D/↑/↓ 홀로그램 키 배지 텍스처 캐싱
+   */
+  _initKeyBadgeTextures() {
+    for (const key of ['W', 'A', 'S', 'D']) {
+      this.keyBadgeTextures[`${key}_active`] = createKeyBadgeTexture(key, 'active');
+      this.keyBadgeTextures[`${key}_caution`] = createKeyBadgeTexture(key, 'caution');
+      this.keyBadgeTextures[`${key}_blocked`] = createKeyBadgeTexture(key, 'blocked');
+    }
+    this.keyBadgeTextures.UP_climb = createKeyBadgeTexture('↑', 'climb');
+    this.keyBadgeTextures.DOWN_climb = createKeyBadgeTexture('↓', 'climb');
+  }
+
+  /**
+   * 3. 챕터 테마별 절차적 텍스처 & PBR 재질 초기화 (층별 명도 그라데이션 포함)
+   */
+  _initTexturesAndMaterials(theme) {
+    if (this.textures) {
+      Object.values(this.textures).forEach((t) => t?.dispose?.());
+    }
+    if (this.mat) {
+      if (Array.isArray(this.mat.brickLayers)) {
+        this.mat.brickLayers.forEach((m) => m.dispose());
+      }
+      Object.entries(this.mat).forEach(([k, v]) => {
+        if (k !== 'brickLayers' && v?.dispose) v.dispose();
+      });
+    }
+
+    const brickTex = createBrickTextures(theme);
+    const solidTex = createSolidTextures(theme);
+    const pedestalTex = createPedestalGridTexture(theme);
+    this.textures = {
+      brickMap: brickTex.map,
+      brickBump: brickTex.bumpMap,
+      solidMap: solidTex.map,
+      solidBump: solidTex.bumpMap,
+      pedestalMap: pedestalTex
+    };
+
+    // 층수(y = 0..10)에 따라 살짝 밝아지는 벽돌 재질 배열 → 입체 층간 구분 강화
+    const brickLayers = [];
+    for (let y = 0; y < 12; y += 1) {
+      const tint = new THREE.Color(0xffffff);
+      const factor = 0.86 + Math.min(1, y / 7) * 0.24;
+      tint.setRGB(factor, factor, factor);
+      brickLayers.push(
+        new THREE.MeshStandardMaterial({
+          map: brickTex.map,
+          bumpMap: brickTex.bumpMap,
+          bumpScale: 0.055,
+          color: tint,
+          roughness: 0.48,
+          metalness: 0.18
+        })
+      );
+    }
+
+    // Auto-Cutaway 시 카메라 앞쪽 벽돌에 적용하는 반투명 투시 재질
+    const brickFade = new THREE.MeshStandardMaterial({
+      color: theme.brickHex,
+      emissive: theme.primaryHex,
+      emissiveIntensity: 0.18,
+      transparent: true,
+      opacity: 0.2,
+      roughness: 0.3,
+      metalness: 0.1,
+      depthWrite: false
+    });
+
+    // 파인 구멍 복원 직전 경고 깜빡임 재질
+    const brickWarn = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xf97316,
+      emissiveIntensity: 0.72,
+      transparent: true,
+      opacity: 0.65,
+      roughness: 0.25,
+      metalness: 0.2
+    });
+
+    this.mat = {
+      brickLayers,
+      brickFade,
+      brickWarn,
+      brickCap: new THREE.MeshStandardMaterial({
+        color: theme.brickEdgeHex,
+        roughness: 0.36,
+        metalness: 0.22
+      }),
+      brickEdge: new THREE.LineBasicMaterial({
+        color: theme.brickEdgeHex,
+        transparent: true,
+        opacity: 0.55
+      }),
+      brickEdgeFade: new THREE.LineBasicMaterial({
+        color: theme.primaryHex,
+        transparent: true,
+        opacity: 0.32
+      }),
+      holeEdge: new THREE.LineBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.78
+      }),
+      solid: new THREE.MeshStandardMaterial({
+        map: solidTex.map,
+        bumpMap: solidTex.bumpMap,
+        bumpScale: 0.05,
+        roughness: 0.42,
+        metalness: 0.38
+      }),
+      solidEdge: new THREE.LineBasicMaterial({
+        color: theme.solidEdgeHex,
+        transparent: true,
+        opacity: 0.42
+      }),
+      pedestal: new THREE.MeshStandardMaterial({
+        map: pedestalTex,
+        roughness: 0.58,
+        metalness: 0.22
+      }),
+      ladderMetal: new THREE.MeshStandardMaterial({
+        color: 0xe2e8f0,
+        roughness: 0.28,
+        metalness: 0.62
+      }),
+      ladderRung: new THREE.MeshStandardMaterial({
+        color: theme.primaryHex,
+        emissive: theme.primaryHex,
+        emissiveIntensity: 0.55,
+        roughness: 0.25,
+        metalness: 0.2
+      }),
+      escapeRungLocked: new THREE.MeshStandardMaterial({
+        color: 0xfef08a,
+        emissive: 0xfbbf24,
+        emissiveIntensity: 0.5,
+        roughness: 0.25,
+        metalness: 0.2,
+        transparent: true,
+        opacity: 0.24
+      }),
+      escapeRungActive: new THREE.MeshStandardMaterial({
+        color: 0xfef9c3,
+        emissive: 0xfacc15,
+        emissiveIntensity: 1.45,
+        roughness: 0.15,
+        metalness: 0.25
+      }),
+      escapeBeam: new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.26,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      }),
+      rope: new THREE.MeshStandardMaterial({
+        color: theme.accentHex,
+        emissive: theme.accentHex,
+        emissiveIntensity: 0.72,
+        roughness: 0.22,
+        metalness: 0.25
+      }),
+      gold: new THREE.MeshStandardMaterial({
+        color: 0xfbbf24,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.45,
+        roughness: 0.18,
+        metalness: 0.72
+      }),
+      goldHalo: new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.72
+      }),
+      playerArmor: new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        roughness: 0.3,
+        metalness: 0.24
+      }),
+      playerAccent: new THREE.MeshStandardMaterial({
+        color: 0x00f0ff,
+        emissive: 0x00f0ff,
+        emissiveIntensity: 0.85,
+        roughness: 0.2
+      }),
+      playerLimb: new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        roughness: 0.35,
+        metalness: 0.25
+      }),
+      guardArmor: new THREE.MeshStandardMaterial({
+        color: 0xe11d48,
+        emissive: 0x881337,
+        emissiveIntensity: 0.28,
+        roughness: 0.34,
+        metalness: 0.28
+      }),
+      guardLimb: new THREE.MeshStandardMaterial({
+        color: 0x94a3b8,
+        roughness: 0.36,
+        metalness: 0.42
+      }),
+      guardBeacon: new THREE.MeshBasicMaterial({ color: 0xff3355 }),
+      dropRingPlayer: new THREE.MeshBasicMaterial({
+        color: 0x00f0ff,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide
+      }),
+      dropRingGuard: new THREE.MeshBasicMaterial({
+        color: 0xfb7185,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide
+      }),
+      digFrame: new THREE.LineBasicMaterial({
+        color: 0xfacc15,
+        transparent: true,
+        opacity: 0.95
+      }),
+      digGlow: new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        transparent: true,
+        opacity: 0.35
+      }),
+      laserBeam: new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.92
+      }),
+      particleBrick: new THREE.MeshStandardMaterial({
+        color: theme.brickEdgeHex,
+        emissive: theme.primaryHex,
+        emissiveIntensity: 0.38,
+        roughness: 0.4
+      }),
+      particleGold: new THREE.MeshBasicMaterial({
+        color: 0xfef08a
+      }),
+      // 팩맨 파워 모드(빨간색 광폭화 플레이어 + 파란색 취약 가드) 전용 재질
+      playerPowerArmor: new THREE.MeshStandardMaterial({
+        color: 0xff2244,
+        emissive: 0xdc2626,
+        emissiveIntensity: 0.95,
+        roughness: 0.22,
+        metalness: 0.3
+      }),
+      playerPowerLimb: new THREE.MeshStandardMaterial({
+        color: 0xfb7185,
+        emissive: 0xef4444,
+        emissiveIntensity: 0.65,
+        roughness: 0.28,
+        metalness: 0.25
+      }),
+      dropRingPower: new THREE.MeshBasicMaterial({
+        color: 0xff2244,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide
+      }),
+      guardFrightArmor: new THREE.MeshStandardMaterial({
+        color: 0x2563eb,
+        emissive: 0x1d4ed8,
+        emissiveIntensity: 0.92,
+        roughness: 0.25,
+        metalness: 0.25
+      }),
+      guardFrightFlashArmor: new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        emissive: 0x93c5fd,
+        emissiveIntensity: 0.95,
+        roughness: 0.2,
+        metalness: 0.2
+      }),
+      particlePowerRed: new THREE.MeshBasicMaterial({ color: 0xff3355 }),
+      particlePowerBlue: new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+    };
+
+    // 씬 배경/안개/포인트 라이트 동기화
+    this.scene.background = new THREE.Color(theme.bgHex);
+    this.scene.fog = new THREE.FogExp2(theme.fogHex, 0.011);
+    this.accentPointLight.color.setHex(theme.primaryHex);
+    document.documentElement.style.setProperty('--accent', theme.primaryCss);
+  }
+
+  /**
+   * 3D 격자 좌표 (x, y, z) → Three.js 월드 좌표 변환
+   */
+  _gridToWorld(x, y, z) {
+    const ox = (this.levelData.width - 1) / 2;
+    const oz = (this.levelData.depth - 1) / 2;
+    return new THREE.Vector3(x - ox, y, z - oz);
+  }
+
+  /**
+   * 4. 스테이지 로드 및 3D 입체 큐브 씬 구성
+   */
+  loadStage(stageNumber, options = {}) {
+    if (options.resetLives) {
+      this.lives = INITIAL_LIVES;
+      this.score = 0;
+    }
+
+    this.currentStageNum = stageNumber;
+    this.levelData = parseStage3D(stageNumber);
+    this.escapeActive = false;
+    this.collectedGold = 0;
+    this.totalGold = this.levelData.goldSpawns.length;
+    this.powerTimer = 0;
+    this.powerCombo = 0;
+    this.digQueuedMode = null;
+    this.fpsHeldKeys.clear();
+    this.pendingFpsTurn = null;
+    this.latchedScreenDir = null;
+    this.latchedWorldDir = null;
+    this.autoOrbitHoldTime = 0;
+    this.autoOrbitCooldown = 0;
+    this.accumulator = 0;
+    this._hideOverlay();
+
+    // 게임 시작 전 3D 지형 정찰(Preview) 모드 진입
+    if (options.skipPreview) {
+      this.mode = 'PLAYING';
+      this.previewTimer = 0;
+      this._setPreviewBarVisible(false);
+    } else {
+      this.mode = 'PREVIEW';
+      this.previewTimer = PREVIEW_DURATION;
+      this.previewManualControl = false;
+      this._setPreviewBarVisible(true);
+    }
+
+    // 입력 초기화
+    Object.keys(this.keys).forEach((k) => {
+      this.keys[k] = false;
+      this.touchKeys[k] = false;
+    });
+
+    const chosenTheme =
+      this.themeOverrideIndex !== null
+        ? getChapterTheme3DByIndex(this.themeOverrideIndex)
+        : this.levelData.theme;
+    this.activeTheme = chosenTheme;
+    this._initTexturesAndMaterials(chosenTheme);
+
+    // 기존 월드 자식 제거
+    while (this.worldGroup.children.length > 0) {
+      this.worldGroup.remove(this.worldGroup.children[0]);
+    }
+    this.arcade?.close();
+    this.brickRecords = [];
+    this.brickMap.clear();
+    this.dugHoles.clear();
+    this.goldItems = [];
+    this.hiddenBoxes = [];
+    this.warpBeams = [];
+    this.guardRecords = [];
+    this.escapeEntries = [];
+    this.activeLasers = [];
+    this.particles = [];
+
+    const { width, height, depth, grid } = this.levelData;
+
+    // 4-1. 네온 그리드 받침대 (Pedestal)
+    const pedW = width + 3.2;
+    const pedD = depth + 3.2;
+    const pedestal = new THREE.Mesh(new THREE.BoxGeometry(pedW, 0.42, pedD), this.mat.pedestal);
+    pedestal.position.set(0, -0.72, 0);
+    pedestal.receiveShadow = true;
+    this.worldGroup.add(pedestal);
+
+    // 4-2. 모든 3D 복셀 타일 생성
+    for (let y = 0; y < height; y += 1) {
+      for (let z = 0; z < depth; z += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const tile = grid[y][z][x];
+          if (tile === TILE3D.EMPTY) continue;
+          const pos = this._gridToWorld(x, y, z);
+
+          if (tile === TILE3D.SOLID) {
+            this._addSolidBlock(pos);
+          } else if (tile === TILE3D.BRICK) {
+            this._addBrickBlock(x, y, z, pos);
+          } else if (tile === TILE3D.LADDER) {
+            this._addLadder3D(x, y, z, pos, false);
+          } else if (tile === TILE3D.ESCAPE_LADDER) {
+            this._addLadder3D(x, y, z, pos, true);
+          } else if (
+            tile === TILE3D.ROPE_X ||
+            tile === TILE3D.ROPE_Z ||
+            tile === TILE3D.ROPE_CROSS
+          ) {
+            this._addRope3D(pos, tile);
+          }
+        }
+      }
+    }
+
+    // 4-3. 3D 금괴 생성
+    for (const g of this.levelData.goldSpawns) {
+      const pos = this._gridToWorld(g.x, g.y, g.z);
+      const group = new THREE.Group();
+      group.position.copy(pos);
+
+      const gem = new THREE.Mesh(this.geo.goldGem, this.mat.gold);
+      gem.castShadow = true;
+      group.add(gem);
+
+      const halo = new THREE.Mesh(this.geo.goldHalo, this.mat.goldHalo);
+      halo.rotation.x = Math.PI / 2;
+      group.add(halo);
+
+      this.worldGroup.add(group);
+      this.goldItems.push({
+        x: g.x,
+        y: g.y,
+        z: g.z,
+        group,
+        gem,
+        halo,
+        baseY: pos.y,
+        phase: (g.x + g.z) * 0.7,
+        collected: false
+      });
+    }
+
+    // 4-3B. 2·3층 바닥 숨겨진 히든 박스(인베이더/갤럭시 워프) 생성
+    this._createHiddenBoxes();
+
+    // 4-4. 3D 플레이어 & 드롭 섀도우 링 & 4방향 굴착 조준기 & 2층+ WASD 3D 키 배지 생성
+    const sp = this.levelData.playerSpawn;
+    const startFacingKey = this.levelData.playerStartFacing || 'north';
+    const startFpsIdx = Math.max(
+      0,
+      FPS_DIRS.findIndex((d) => d.key === startFacingKey)
+    );
+    const startFacing = FPS_DIRS[startFpsIdx];
+
+    this.fpsStep = startFpsIdx;
+    this.targetFpsYaw = startFpsIdx * (Math.PI / 2);
+    this.currentFpsYaw = this.targetFpsYaw;
+
+    this.player = {
+      x: sp.x,
+      y: sp.y,
+      z: sp.z,
+      state: 'IDLE',
+      facing: startFacing,
+      digTimer: 0,
+      dropThroughTimer: 0,
+      animTime: 0,
+      wasFalling: false
+    };
+    this.playerRig = this._createRunnerMesh(false);
+    this.playerRig.root.position.copy(this._gridToWorld(sp.x, sp.y, sp.z));
+    this.worldGroup.add(this.playerRig.root);
+
+    this.playerDropRing = new THREE.Mesh(this.geo.dropRing, this.mat.dropRingPlayer);
+    this._placeDropRing(this.playerDropRing, sp.x, sp.y, sp.z);
+    this.worldGroup.add(this.playerDropRing);
+
+    this._createDigPreviewMesh();
+    this._createWasdGuideSprites();
+    this._updateDigPreview();
+
+    // 4-5. 3D 가드 생성 (팩맨 스타일 미로 순찰 · 파워 모드 도주 · 먹기 처치 및 리스폰 지원)
+    for (let i = 0; i < this.levelData.guardSpawns.length; i += 1) {
+      const gs = this.levelData.guardSpawns[i];
+      const rig = this._createRunnerMesh(true);
+      const gWorld = this._gridToWorld(gs.x, gs.y, gs.z);
+      rig.root.position.copy(gWorld);
+      this.worldGroup.add(rig.root);
+
+      const ring = new THREE.Mesh(this.geo.dropRing, this.mat.dropRingGuard);
+      this._placeDropRing(ring, gs.x, gs.y, gs.z);
+      this.worldGroup.add(ring);
+
+      this.guardRecords.push({
+        x: gs.x,
+        y: gs.y,
+        z: gs.z,
+        spawnX: gs.x,
+        spawnY: gs.y,
+        spawnZ: gs.z,
+        dir: CARDINAL_DIRS[i % 4],
+        eaten: false,
+        respawnTimer: 0,
+        animTime: i * 1.2,
+        group: rig.root,
+        parts: rig.parts,
+        ring,
+        baseY: gWorld.y,
+        phase: i * 1.4
+      });
+    }
+
+    // 카메라 중심 및 정찰(Preview) 외부 조망 초기화
+    this.baseCameraTarget.set(0, (height - 1) * 0.42, 0);
+    this.cameraTarget.copy(this.baseCameraTarget);
+    const span = Math.max(width, depth, height * 1.4);
+    this.previewDistance = Math.max(19.5, span * 1.62);
+    this.highAngleOverride = false;
+    this.currentFloorIndex = 0;
+    this.camBlendReady = false;
+
+    const bestStep = this._getBestYawStepForPlayer();
+    this.yawStep = bestStep;
+    this.targetYaw = Math.PI / 4 + bestStep * (Math.PI / 2);
+    this.currentYaw = this.targetYaw;
+
+    if (this.mode === 'PREVIEW') {
+      // 정찰 시간에는 피라미드 전체 외관을 36° 각도로 360° 감상
+      this.isFirstPerson = false;
+      this.targetPitch = THREE.MathUtils.degToRad(36);
+      this.currentPitch = this.targetPitch;
+      this.targetDistance = this.previewDistance;
+      this.currentDistance = this.previewDistance;
+      this.targetFov = 42;
+      this.currentFov = 42;
+      this._applyVisualModeVisibility();
+    } else {
+      this._syncFloorProfileFromY(true);
+    }
+
+    // 금괴가 0개인 특수 맵이라면 즉시 탈출구 개방
+    if (this.totalGold === 0) {
+      this._activateEscapeLadders();
+    }
+
+    this._syncHUD();
+    this._syncFloorModeUI();
+    this._renderStageModalList();
+    if (this.mode === 'PREVIEW') {
+      this._updatePreviewUI();
+      this.showBanner(`🔍 지형 파악 (${Math.ceil(this.previewTimer)}초) — 피라미드 전체를 둘러본 뒤 1층 1인칭 미로로 진입합니다!`);
+    } else {
+      this.showBanner(`CUBE 0${this.levelData.stageNumber} · ${this.levelData.name} — 1층 0° 1인칭 미로 출발!`);
+    }
+  }
+
+  _addSolidBlock(pos) {
+    const group = new THREE.Group();
+    group.position.copy(pos);
+
+    const mesh = new THREE.Mesh(this.geo.solidBox, this.mat.solid);
+    mesh.receiveShadow = true;
+    mesh.castShadow = true;
+    group.add(mesh);
+
+    const outline = new THREE.LineSegments(this.geo.solidEdge, this.mat.solidEdge);
+    group.add(outline);
+
+    this.worldGroup.add(group);
+  }
+
+  _addBrickBlock(x, y, z, pos) {
+    const group = new THREE.Group();
+    group.position.copy(pos);
+
+    const opaqueMat = this.mat.brickLayers[Math.min(this.mat.brickLayers.length - 1, y)];
+    const mesh = new THREE.Mesh(this.geo.brickBox, opaqueMat);
+    mesh.receiveShadow = true;
+    mesh.castShadow = true;
+    group.add(mesh);
+
+    // 윗면 데크 캡으로 층 경계 시인성 강화
+    const cap = new THREE.Mesh(this.geo.brickCap, this.mat.brickCap);
+    cap.position.y = 0.46;
+    cap.receiveShadow = true;
+    group.add(cap);
+
+    const outline = new THREE.LineSegments(this.geo.brickEdge, this.mat.brickEdge);
+    group.add(outline);
+
+    this.worldGroup.add(group);
+    const rec = {
+      x,
+      y,
+      z,
+      worldPos: pos.clone(),
+      group,
+      mesh,
+      cap,
+      outline,
+      opaqueMat,
+      isFaded: false,
+      isDug: false
+    };
+    this.brickRecords.push(rec);
+    this.brickMap.set(voxelKey(x, y, z), rec);
+  }
+
+  /**
+   * 360° 3D 중앙 기둥 사다리 (어느 각도로 회전해도 4면 모두 동일하게 등반·시인 가능)
+   */
+  _addLadder3D(x, y, z, pos, isEscape) {
+    const group = new THREE.Group();
+    group.position.copy(pos);
+
+    const offsets = [
+      [-0.21, -0.21],
+      [0.21, -0.21],
+      [-0.21, 0.21],
+      [0.21, 0.21]
+    ];
+    for (const [ox, oz] of offsets) {
+      const rail = new THREE.Mesh(this.geo.ladderRail, this.mat.ladderMetal);
+      rail.position.set(ox, 0, oz);
+      group.add(rail);
+    }
+
+    const rungMat = isEscape ? this.mat.escapeRungLocked : this.mat.ladderRung;
+    const rungs = [];
+    for (const ry of [-0.34, -0.11, 0.12, 0.35]) {
+      const rung = new THREE.Mesh(this.geo.ladderRing, rungMat);
+      rung.position.y = ry;
+      group.add(rung);
+      rungs.push(rung);
+    }
+
+    let beam = null;
+    if (isEscape) {
+      // 모든 금괴 획득 시 하늘로 솟아오르는 황금 탈출 빛기둥
+      beam = new THREE.Mesh(this.geo.escapeBeam, this.mat.escapeBeam);
+      beam.position.y = 2.1;
+      beam.visible = false;
+      group.add(beam);
+      this.escapeEntries.push({ x, y, z, group, rungs, beam });
+    }
+
+    this.worldGroup.add(group);
+  }
+
+  /**
+   * 3D 에너지 로프 (X축 '-', Z축 '|', 교차점 '+')
+   */
+  _addRope3D(pos, tile) {
+    const group = new THREE.Group();
+    group.position.set(pos.x, pos.y + 0.32, pos.z);
+
+    if (tile === TILE3D.ROPE_X || tile === TILE3D.ROPE_CROSS) {
+      group.add(new THREE.Mesh(this.geo.ropeBarX, this.mat.rope));
+    }
+    if (tile === TILE3D.ROPE_Z || tile === TILE3D.ROPE_CROSS) {
+      group.add(new THREE.Mesh(this.geo.ropeBarZ, this.mat.rope));
+    }
+    if (tile === TILE3D.ROPE_CROSS) {
+      group.add(new THREE.Mesh(this.geo.ropeNode, this.mat.goldHalo));
+    }
+
+    this.worldGroup.add(group);
+  }
+
+  /**
+   * 관절형 3D 러너(플레이어) 및 크림슨 가드 메시 생성 (애니메이션 파츠 참조 포함)
+   */
+  _createRunnerMesh(isGuard) {
+    const root = new THREE.Group();
+    const armorMat = isGuard ? this.mat.guardArmor : this.mat.playerArmor;
+    const limbMat = isGuard ? this.mat.guardLimb : this.mat.playerLimb;
+
+    const torso = new THREE.Mesh(this.geo.charTorso, armorMat);
+    torso.position.y = 0.02;
+    torso.castShadow = true;
+    root.add(torso);
+
+    const head = new THREE.Mesh(this.geo.charHead, armorMat);
+    head.position.y = 0.38;
+    head.castShadow = true;
+    root.add(head);
+
+    // 앞(+Z)을 향하는 발광 바이저로 캐릭터 시선 방향 표시
+    const visor = new THREE.Mesh(
+      this.geo.charVisor,
+      isGuard ? this.mat.guardBeacon : this.mat.playerAccent
+    );
+    visor.position.set(0, 0.39, 0.15);
+    root.add(visor);
+
+    if (isGuard) {
+      const beacon = new THREE.Mesh(this.geo.beacon, this.mat.guardBeacon);
+      beacon.position.set(0, 0.61, 0);
+      root.add(beacon);
+    }
+
+    const leftArm = new THREE.Mesh(this.geo.charLimb, limbMat);
+    leftArm.position.set(-0.26, 0.02, 0);
+    leftArm.castShadow = true;
+    root.add(leftArm);
+
+    const rightArm = new THREE.Mesh(this.geo.charLimb, limbMat);
+    rightArm.position.set(0.26, 0.02, 0);
+    rightArm.castShadow = true;
+    root.add(rightArm);
+
+    const leftLeg = new THREE.Mesh(this.geo.charLimb, limbMat);
+    leftLeg.position.set(-0.11, -0.32, 0);
+    leftLeg.castShadow = true;
+    root.add(leftLeg);
+
+    const rightLeg = new THREE.Mesh(this.geo.charLimb, limbMat);
+    rightLeg.position.set(0.11, -0.32, 0);
+    rightLeg.castShadow = true;
+    root.add(rightLeg);
+
+    return {
+      root,
+      parts: { torso, head, leftArm, rightArm, leftLeg, rightLeg }
+    };
+  }
+
+  /**
+   * 캐릭터 발밑 바로 아래 가장 가까운 지지 타일 윗면에 위치 링(Drop Shadow Ring) 배치
+   * - 연속 좌표 (px, py, pz)와 실시간 파인 구멍 상태를 모두 반영합니다.
+   */
+  _placeDropRing(ringMesh, px, py, pz) {
+    const gx = Math.max(0, Math.min(this.levelData.width - 1, Math.round(px)));
+    const gz = Math.max(0, Math.min(this.levelData.depth - 1, Math.round(pz)));
+    const startY = Math.min(this.levelData.height - 1, Math.floor(py - 0.02));
+    let supportY = 0;
+
+    for (let y = startY; y >= 0; y -= 1) {
+      if (this._isSolidForMovement(gx, y, gz) || this._isClimbableLadder(gx, y, gz)) {
+        supportY = y;
+        break;
+      }
+    }
+    const world = this._gridToWorld(px, supportY, pz);
+    ringMesh.position.set(world.x, world.y + 0.506, world.z);
+  }
+
+  /**
+   * 4방향 땅 파기 노란 3D 홀로그램 조준 프레임 생성
+   */
+  _createDigPreviewMesh() {
+    const group = new THREE.Group();
+    const frame = new THREE.LineSegments(this.geo.digFrame, this.mat.digFrame);
+    const glow = new THREE.Mesh(this.geo.digGlow, this.mat.digGlow);
+    glow.position.y = 0.45;
+    group.add(frame, glow);
+    this.worldGroup.add(group);
+    this.digPreviewGroup = group;
+  }
+
+  /**
+   * 2층 이상(15°/45°/60°)에서 캐릭터 주변 바닥/벽돌 앞에 띄우는 3D WASD + ↑↓ 홀로그램 스프라이트 생성
+   */
+  _createWasdGuideSprites() {
+    const group = new THREE.Group();
+    group.visible = false;
+    this.wasdSprites = {};
+
+    const createBadgeSprite = (tex) => {
+      const mat = new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+        depthWrite: false
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.renderOrder = 12;
+      sprite.scale.set(0.56, 0.56, 1);
+      group.add(sprite);
+      return sprite;
+    };
+
+    for (const [dirKey, label] of [
+      ['up', 'W'],
+      ['down', 'S'],
+      ['left', 'A'],
+      ['right', 'D']
+    ]) {
+      this.wasdSprites[dirKey] = {
+        label,
+        sprite: createBadgeSprite(this.keyBadgeTextures[`${label}_active`])
+      };
+    }
+
+    this.wasdSprites.climbUp = {
+      label: '↑',
+      sprite: createBadgeSprite(this.keyBadgeTextures.UP_climb)
+    };
+    this.wasdSprites.climbDown = {
+      label: '↓',
+      sprite: createBadgeSprite(this.keyBadgeTextures.DOWN_climb)
+    };
+
+    this.worldGroup.add(group);
+    this.wasdGuideGroup = group;
+  }
+
+  /**
+   * 2층 이상 플레이 시 캐릭터 주변 4방향 바닥/벽돌 앞에 현재 카메라 각도 기준 W/A/S/D 배지 갱신
+   */
+  _updateWasdGuides(elapsed) {
+    if (!this.wasdGuideGroup || !this.levelData) return;
+    const shouldShow = this.mode === 'PLAYING' && !this.isFirstPerson;
+    this.wasdGuideGroup.visible = shouldShow;
+    if (!shouldShow) return;
+
+    const p = this.player;
+    const gx = Math.round(p.x);
+    const curY = Math.round(p.y);
+    const gz = Math.round(p.z);
+    const bob = Math.sin(elapsed * 4.5) * 0.04;
+
+    for (const dirKey of ['up', 'down', 'left', 'right']) {
+      const entry = this.wasdSprites[dirKey];
+      const worldDir = this._screenDirToWorldDir(dirKey);
+      const nx = gx + worldDir.dx;
+      const nz = gz + worldDir.dz;
+
+      if (!this._inBounds(nx, curY, nz)) {
+        entry.sprite.visible = false;
+        continue;
+      }
+
+      entry.sprite.visible = true;
+      const blocked = this._isSolidForMovement(nx, curY, nz);
+      if (blocked) {
+        // 막힌 벽돌 앞쪽 표면에 연하게 표시해 방향 참고만 제공
+        entry.sprite.material.map = this.keyBadgeTextures[`${entry.label}_blocked`];
+        entry.sprite.material.opacity = 0.26;
+        entry.sprite.scale.set(0.36, 0.36, 1);
+        entry.sprite.position.copy(
+          this._gridToWorld(gx + worldDir.dx * 0.56, p.y + 0.08, gz + worldDir.dz * 0.56)
+        );
+      } else {
+        const hasFloorBelow =
+          this._isSolidForMovement(nx, curY - 1, nz) ||
+          this._isClimbableLadder(nx, curY - 1, nz) ||
+          this._isClimbableLadder(nx, curY, nz) ||
+          this._isRope(nx, curY, nz);
+        const variant = hasFloorBelow ? 'active' : 'caution';
+        entry.sprite.material.map = this.keyBadgeTextures[`${entry.label}_${variant}`];
+        entry.sprite.material.opacity = 0.96;
+        entry.sprite.scale.set(0.56, 0.56, 1);
+        entry.sprite.position.copy(this._gridToWorld(nx, p.y - 0.14 + bob, nz));
+      }
+    }
+
+    // 사다리/로프 수직 조작 배지 (↑ / ↓)
+    const topLadderY = this._getTopClimbLadderY(gx, p.y, gz);
+    const canClimbUp = topLadderY !== null && p.y < topLadderY + 0.99;
+    const canClimbDown =
+      this._isClimbableLadder(gx, Math.floor(p.y + 0.45), gz) ||
+      this._isClimbableLadder(gx, Math.floor(p.y - 0.02), gz) ||
+      this._isRope(gx, curY, gz);
+
+    this.wasdSprites.climbUp.sprite.visible = canClimbUp;
+    if (canClimbUp) {
+      this.wasdSprites.climbUp.sprite.position.copy(this._gridToWorld(p.x, p.y + 0.92 + bob, p.z));
+      this.wasdSprites.climbUp.sprite.scale.set(0.46, 0.46, 1);
+    }
+
+    this.wasdSprites.climbDown.sprite.visible = canClimbDown && curY > 1;
+    if (this.wasdSprites.climbDown.sprite.visible) {
+      this.wasdSprites.climbDown.sprite.position.copy(this._gridToWorld(p.x, p.y - 0.52 - bob * 0.5, p.z));
+      this.wasdSprites.climbDown.sprite.scale.set(0.42, 0.42, 1);
+    }
+  }
+
+  /* ==========================================================================
+   * 5. 3D 타일 판정 헬퍼 (2단계 플레이어 & 3단계 3D 가드 AI 공용 기반)
+   * ========================================================================== */
+
+  _inBounds(x, y, z) {
+    return (
+      x >= 0 &&
+      x < this.levelData.width &&
+      y >= 0 &&
+      y < this.levelData.height &&
+      z >= 0 &&
+      z < this.levelData.depth
+    );
+  }
+
+  _isDugHole(x, y, z) {
+    return this.dugHoles.has(voxelKey(x, y, z));
+  }
+
+  _getRawTile(x, y, z) {
+    if (x < 0 || x >= this.levelData.width || z < 0 || z >= this.levelData.depth || y < 0) {
+      return TILE3D.SOLID;
+    }
+    if (y >= this.levelData.height) {
+      return TILE3D.EMPTY;
+    }
+    return this.levelData.grid[y][z][x];
+  }
+
+  /** 이동·낙하 시 통과할 수 없는 고체 블록인지 판정 (파인 벽돌은 빈 공간!) */
+  _isSolidForMovement(x, y, z) {
+    if (x < 0 || x >= this.levelData.width || z < 0 || z >= this.levelData.depth || y < 0) {
+      return true;
+    }
+    if (y >= this.levelData.height) return false;
+    const t = this.levelData.grid[y][z][x];
+    if (t === TILE3D.SOLID) return true;
+    if (t === TILE3D.BRICK) return !this._isDugHole(x, y, z);
+    return false;
+  }
+
+  /** 오를 수 있는 사다리인지 판정 (탈출 사다리 S는 모든 금괴 획득 후 활성화) */
+  _isClimbableLadder(x, y, z) {
+    if (!this._inBounds(x, y, z)) return false;
+    const t = this.levelData.grid[y][z][x];
+    if (t === TILE3D.LADDER) return true;
+    if (t === TILE3D.ESCAPE_LADDER) return this.escapeActive;
+    return false;
+  }
+
+  /** 현재 타일이 3D 에너지 로프(-, |, +)인지 판정 */
+  _isRope(x, y, z) {
+    if (!this._inBounds(x, y, z)) return false;
+    const t = this.levelData.grid[y][z][x];
+    return t === TILE3D.ROPE_X || t === TILE3D.ROPE_Z || t === TILE3D.ROPE_CROSS;
+  }
+
+  /**
+   * Game 01 무정체 사다리 원칙의 3D Y-Up 확장:
+   * 현재 셀(y+0.45) 또는 발밑(y-0.01)의 사다리 기둥 최상단 y를 반환합니다.
+   */
+  _getTopClimbLadderY(gx, y, gz) {
+    const curY = Math.floor(y + 0.45);
+    const footY = Math.floor(y - 0.01);
+    let baseY = null;
+
+    if (this._isClimbableLadder(gx, curY, gz)) {
+      baseY = curY;
+    } else if (this._isClimbableLadder(gx, footY, gz)) {
+      baseY = footY;
+    }
+    if (baseY === null) return null;
+
+    let topY = baseY;
+    while (topY + 1 < this.levelData.height && this._isClimbableLadder(gx, topY + 1, gz)) {
+      topY += 1;
+    }
+    return topY;
+  }
+
+  /** 현재 플레이어 발밑/몸통을 기준으로 앞쪽 발밑 1칸 땅 파기 가능 여부 계산 */
+  _computeDigTarget() {
+    const gx = Math.round(this.player.x);
+    const gy = Math.round(this.player.y);
+    const gz = Math.round(this.player.z);
+    const tx = gx + this.player.facing.dx;
+    const ty = gy - 1;
+    const tz = gz + this.player.facing.dz;
+
+    const inBounds = this._inBounds(tx, ty, tz);
+    if (!inBounds) {
+      return { valid: false, inBounds: false, x: tx, y: ty, z: tz };
+    }
+
+    const targetTile = this.levelData.grid[ty][tz][tx];
+    const alreadyDug = this._isDugHole(tx, ty, tz);
+    const aboveTile = this._getRawTile(tx, ty + 1, tz);
+    // 목표 벽돌 바로 위가 벽돌(안 파인)·강철·사다리로 막혀 있으면 파기 불가
+    const aboveBlocked =
+      aboveTile === TILE3D.SOLID ||
+      (aboveTile === TILE3D.BRICK && !this._isDugHole(tx, ty + 1, tz)) ||
+      aboveTile === TILE3D.LADDER ||
+      (aboveTile === TILE3D.ESCAPE_LADDER && this.escapeActive);
+
+    const playerStable = this.player.state !== 'FALL' && this.player.state !== 'DEAD';
+    const valid =
+      playerStable && targetTile === TILE3D.BRICK && !alreadyDug && !aboveBlocked;
+
+    return { valid, inBounds: true, x: tx, y: ty, z: tz };
+  }
+
+  /**
+   * 4방향 땅 파기 조준 프레임 갱신 (파기 가능 시 노란색, 불가 시 은은한 시안색)
+   */
+  _updateDigPreview() {
+    if (!this.digPreviewGroup || !this.levelData) return;
+    const target = this._computeDigTarget();
+    this.currentDigTarget = target;
+
+    if (this.playerRig) {
+      this.playerRig.root.rotation.y = Math.atan2(this.player.facing.dx, this.player.facing.dz);
+    }
+
+    if (!target.inBounds || this.mode !== 'PLAYING' || (this.isFirstPerson && !target.valid)) {
+      this.digPreviewGroup.visible = false;
+      return;
+    }
+
+    this.digPreviewGroup.visible = true;
+    this.digPreviewGroup.position.copy(this._gridToWorld(target.x, target.y, target.z));
+
+    this.mat.digFrame.color.setHex(target.valid ? 0xfacc15 : 0x38bdf8);
+    this.mat.digFrame.opacity = target.valid ? 0.96 : 0.35;
+    this.mat.digGlow.color.setHex(target.valid ? 0xfacc15 : 0x38bdf8);
+    this.mat.digGlow.opacity = target.valid ? 0.36 : 0.12;
+  }
+
+  /* ==========================================================================
+   * 6. 2단계 핵심 — 60Hz 3D 플레이어 물리, 4방향 땅 파기, 금괴·탈출 판정
+   * ========================================================================== */
+
+  /** 통합 입력 읽기 (키보드 OR 모바일 터치 패드) */
+  _getActiveInput() {
+    return {
+      up: this.keys.up || this.touchKeys.up,
+      down: this.keys.down || this.touchKeys.down,
+      left: this.keys.left || this.touchKeys.left,
+      right: this.keys.right || this.touchKeys.right,
+      climbUp: this.keys.climbUp || this.touchKeys.climbUp,
+      climbDown: this.keys.climbDown || this.touchKeys.climbDown
+    };
+  }
+
+  /**
+   * 지정 방향('left' | 'right' | 'front')으로 시선을 자동 전환한 뒤 앞 발밑 벽돌 굴착
+   * - 화살표 ← : 현재 카메라 기준 왼쪽으로 시선 자동 전환 + 왼쪽 발밑 땅 파기
+   * - 화살표 → : 현재 카메라 기준 오른쪽으로 시선 자동 전환 + 오른쪽 발밑 땅 파기
+   * - Space / Z : 현재 바라보는 앞 발밑 땅 파기
+   */
+  tryDigByMode(mode = 'front') {
+    if (this.mode !== 'PLAYING') return false;
+    if (mode === 'left' || mode === 'right') {
+      this.player.facing = this._screenDirToWorldDir(mode);
+      this._updateDigPreview();
+      this._syncHUD();
+    }
+    return this.tryDigFront();
+  }
+
+  /**
+   * 현재 시선 방향(앞/뒤/좌/우) 앞 발밑 1칸 땅 파기 시도
+   */
+  tryDigFront() {
+    if (this.mode !== 'PLAYING') return false;
+    if (this.player.digTimer > 0) return false;
+
+    const target = this._computeDigTarget();
+    if (!target.valid) {
+      return false;
+    }
+
+    const { x: tx, y: ty, z: tz } = target;
+    const key = voxelKey(tx, ty, tz);
+    const brickRec = this.brickMap.get(key);
+    if (!brickRec) return false;
+
+    // 굴착 시 플레이어를 현재 격자 중심에 살짝 정렬해 안정감 강화
+    this.player.x = Math.round(this.player.x);
+    this.player.z = Math.round(this.player.z);
+    this.player.digTimer = DIG_LOCK_TIME;
+    this.player.state = 'DIG';
+
+    // 벽돌 숨김 + 구멍 홀로그램 테두리 생성
+    brickRec.isDug = true;
+    brickRec.isFaded = false;
+    brickRec.mesh.visible = false;
+    brickRec.cap.visible = false;
+    brickRec.outline.visible = false;
+
+    const holeFrame = new THREE.LineSegments(this.geo.holeFrame, this.mat.holeEdge);
+    holeFrame.position.copy(brickRec.worldPos);
+    this.worldGroup.add(holeFrame);
+
+    this.dugHoles.set(key, {
+      x: tx,
+      y: ty,
+      z: tz,
+      timer: HOLE_DURATION,
+      maxTimer: HOLE_DURATION,
+      brickRec,
+      holeFrame
+    });
+
+    // 레이저 빔 & 블록 파편 3D 이펙트 + 신스 사운드
+    this._spawnDigLaserVfx(tx, ty, tz);
+    this._spawnParticles(brickRec.worldPos, this.mat.particleBrick, 9);
+    window.GameAudio?.playDig?.();
+
+    // 파낸 벽돌에 히든 박스가 숨겨져 있으면 바로 위 칸(ty+1)에 부양 스폰!
+    this._revealHiddenBoxAt(tx, ty, tz);
+
+    this._syncHUD();
+    return true;
+  }
+
+  /** 플레이어에서 목표 벽돌로 쏘는 시안 3D 레이저 빔 생성 */
+  _spawnDigLaserVfx(tx, ty, tz) {
+    const start = this._gridToWorld(this.player.x, this.player.y + 0.08, this.player.z);
+    const end = this._gridToWorld(tx, ty + 0.15, tz);
+    const delta = new THREE.Vector3().subVectors(end, start);
+    const len = Math.max(0.2, delta.length());
+
+    const mesh = new THREE.Mesh(this.geo.laserBeam, this.mat.laserBeam.clone());
+    mesh.position.copy(start).addScaledVector(delta, 0.5);
+    mesh.scale.set(1, len, 1);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
+    this.worldGroup.add(mesh);
+
+    this.activeLasers.push({ mesh, life: 0.22, maxLife: 0.22 });
+  }
+
+  /** 3D 파편 / 황금 스파클 파티클 버스트 */
+  _spawnParticles(originWorldPos, material, count) {
+    for (let i = 0; i < count; i += 1) {
+      const mesh = new THREE.Mesh(this.geo.particleCube, material);
+      mesh.position.copy(originWorldPos);
+      mesh.position.x += (Math.random() - 0.5) * 0.45;
+      mesh.position.y += (Math.random() - 0.5) * 0.35;
+      mesh.position.z += (Math.random() - 0.5) * 0.45;
+      this.worldGroup.add(mesh);
+
+      const angle = Math.random() * Math.PI * 2;
+      const spd = 1.2 + Math.random() * 2.4;
+      this.particles.push({
+        mesh,
+        vx: Math.cos(angle) * spd,
+        vy: 2.0 + Math.random() * 2.5,
+        vz: Math.sin(angle) * spd,
+        life: 0.45 + Math.random() * 0.25,
+        maxLife: 0.7
+      });
+    }
+  }
+
+  /**
+   * 60Hz 고정 물리 스텝 1회 실행
+   */
+  _stepPhysics(dt) {
+    if (this.mode !== 'PLAYING' || !this.levelData) return;
+
+    this._updateDugHoles(dt);
+    if (this.mode !== 'PLAYING') return; // 구멍 복원 압사로 상태가 바뀌었을 수 있음
+
+    this._updatePowerMode(dt);
+
+    this._updatePlayerPhysics(dt);
+    if (this.mode !== 'PLAYING') return;
+
+    this._syncFloorProfileFromY(false);
+    this._checkGoldCollection();
+    this._checkHiddenBoxCollection();
+    if (this.mode !== 'PLAYING') return;
+    this._updateGuards(dt);
+    if (this.mode !== 'PLAYING') return;
+
+    this._checkEscapeClear();
+  }
+
+  /**
+   * 파인 구멍 타이머 갱신, 마지막 1.35초 경고 깜빡임, 벽돌 복원 및 압사 판정
+   */
+  _updateDugHoles(dt) {
+    const expiredKeys = [];
+
+    for (const [key, hole] of this.dugHoles.entries()) {
+      hole.timer -= dt;
+      const rec = hole.brickRec;
+
+      if (hole.timer <= 0) {
+        expiredKeys.push(key);
+        continue;
+      }
+
+      // 마지막 1.35초: 벽돌이 서서히 차오르며 노란/주황 경고 깜빡임 표시
+      if (hole.timer <= HOLE_WARN_TIME) {
+        const progress = 1 - hole.timer / HOLE_WARN_TIME;
+        const blink = Math.floor(hole.timer * 14) % 2 === 0;
+        rec.mesh.visible = blink;
+        rec.mesh.material = this.mat.brickWarn;
+        rec.mesh.scale.set(0.95, 0.25 + progress * 0.75, 0.95);
+        rec.cap.visible = false;
+        rec.outline.visible = true;
+      }
+    }
+
+    for (const key of expiredKeys) {
+      const hole = this.dugHoles.get(key);
+      if (!hole) continue;
+      this.dugHoles.delete(key);
+
+      // 구멍 홀로그램 제거 & 벽돌 완전 복원
+      if (hole.holeFrame) {
+        this.worldGroup.remove(hole.holeFrame);
+      }
+      const rec = hole.brickRec;
+      rec.isDug = false;
+      rec.isFaded = false;
+      rec.mesh.visible = true;
+      rec.mesh.scale.set(1, 1, 1);
+      rec.mesh.material = rec.opaqueMat;
+      rec.cap.visible = true;
+      rec.outline.visible = true;
+      rec.outline.material = this.mat.brickEdge;
+
+      window.GameAudio?.playBrickRestore?.();
+
+      // 압사 판정: 플레이어 중심이 복원된 벽돌 안에 갇혀 있으면 압사!
+      const px = Math.round(this.player.x);
+      const py = Math.round(this.player.y);
+      const pz = Math.round(this.player.z);
+      if (px === hole.x && py === hole.y && pz === hole.z) {
+        this._handlePlayerDeath('복원되는 벽돌에 끼여 압사했습니다!');
+        return;
+      }
+    }
+  }
+
+  /**
+   * 플레이어 3D 이동, 사다리, 로프, 중력 낙하 물리 갱신
+   */
+  _updatePlayerPhysics(dt) {
+    const p = this.player;
+    if (p.dropThroughTimer > 0) {
+      p.dropThroughTimer = Math.max(0, p.dropThroughTimer - dt);
+    }
+
+    // 1) 땅 파기 모션 잠금 구간
+    if (p.digTimer > 0) {
+      p.digTimer = Math.max(0, p.digTimer - dt);
+      p.state = 'DIG';
+      p.animTime += dt * 10;
+      if (p.digTimer === 0) {
+        p.state = 'IDLE';
+      }
+      return;
+    }
+
+    // 대기 중인 땅 파기 입력 처리 (← 좌파기 / → 우파기 / Space 앞파기)
+    if (this.digQueuedMode) {
+      const mode = this.digQueuedMode;
+      this.digQueuedMode = null;
+      if (this.tryDigByMode(mode)) {
+        return;
+      }
+    }
+
+    const input = this._getActiveInput();
+    const gx = Math.round(p.x);
+    const gz = Math.round(p.z);
+    const curY = Math.round(p.y);
+
+    // 2) 현재 지지 상태 점검 (사다리, 로프, 바닥/아래 사다리)
+    const ladderHere = this._isClimbableLadder(gx, Math.floor(p.y + 0.45), gz);
+    const topLadderY = this._getTopClimbLadderY(gx, p.y, gz);
+    const ladderBelow = this._isClimbableLadder(gx, Math.floor(p.y - 0.02), gz);
+    const onRopeNow =
+      p.dropThroughTimer <= 0 &&
+      this._isRope(gx, curY, gz) &&
+      Math.abs(p.y - curY) <= 0.24;
+
+    const nearFloor = Math.abs(p.y - curY) <= 0.08;
+    const supportedBelow =
+      nearFloor &&
+      (this._isSolidForMovement(gx, curY - 1, gz) ||
+        this._isClimbableLadder(gx, curY - 1, gz));
+
+    // 3) 공중 낙하(FALL) 판정 — 현재/발밑 사다리·로프·바닥 어디에도 지지되지 않으면 낙하!
+    // (ladderBelow를 포함해 사다리 최상단 y = topLadderY + 0.55~1.0 구간 지지 사각지대 원천 차단)
+    const isSupported = ladderHere || ladderBelow || onRopeNow || supportedBelow;
+    if (!isSupported) {
+      if (!p.wasFalling) {
+        window.GameAudio?.playFall?.();
+        p.wasFalling = true;
+      }
+      p.state = 'FALL';
+      p.animTime += dt * 8;
+
+      // 낙하 중 구멍이나 1칸 통로에 걸리지 않도록 수평 중앙 정렬
+      p.x = moveTowards(p.x, gx, ALIGN_SPEED * dt);
+      p.z = moveTowards(p.z, gz, ALIGN_SPEED * dt);
+
+      const prevY = p.y;
+      const nextY = prevY - FALL_SPEED * dt;
+      const landY = Math.floor(prevY);
+
+      // 낙하 중 로프를 지나치면 자동 포착
+      if (
+        p.dropThroughTimer <= 0 &&
+        nextY <= landY &&
+        this._isRope(gx, landY, gz)
+      ) {
+        p.y = landY;
+        p.state = 'ROPE';
+        p.wasFalling = false;
+        return;
+      }
+
+      // 바닥 또는 사다리 꼭대기에 착지
+      if (
+        nextY <= landY &&
+        (this._isSolidForMovement(gx, landY - 1, gz) ||
+          this._isClimbableLadder(gx, landY - 1, gz))
+      ) {
+        p.y = landY;
+        p.state = 'IDLE';
+        p.wasFalling = false;
+        window.GameAudio?.playLand?.();
+        return;
+      }
+
+      p.y = Math.max(1, nextY);
+      return;
+    }
+
+    // 착지 직후 플래그 해제
+    if (p.wasFalling) {
+      p.wasFalling = false;
+      window.GameAudio?.playLand?.();
+    }
+
+    // =========================================================================
+    // [모드 A] 1층 완전 1인칭(0° 울펜슈타인 × 팩맨 미로) 물리 조작
+    // - 전진/후진은 ↑/↓ (또는 W/S) 키로만 이동 (사다리 칸에서는 ↑ 등반 / ↓ 하강)
+    // - 좌/우 회전(←/→ 또는 A/D)은 앞·뒤 이동 없이 제자리에서 90° 회전만 수행!
+    // =========================================================================
+    if (this.isFirstPerson) {
+      const { dx, dz } = p.facing;
+      const moveForwardHeld =
+        this.fpsHeldKeys.has('ArrowUp') ||
+        this.fpsHeldKeys.has('KeyW') ||
+        input.up ||
+        input.climbUp;
+      const moveBackwardHeld =
+        this.fpsHeldKeys.has('ArrowDown') ||
+        this.fpsHeldKeys.has('KeyS') ||
+        input.down ||
+        input.climbDown;
+      const climbDownOnLadder = moveBackwardHeld && (ladderHere || ladderBelow) && p.y > 1.08;
+
+      // 1) 사다리 중간에서 ↓/S 누르면 1층으로 부드럽게 하강
+      if (climbDownOnLadder) {
+        p.x = moveTowards(p.x, gx, ALIGN_SPEED * dt);
+        p.z = moveTowards(p.z, gz, ALIGN_SPEED * dt);
+        const nextY = p.y - CLIMB_SPEED * dt;
+        const floorY = Math.floor(nextY - 0.001);
+        if (this._isSolidForMovement(gx, floorY, gz)) {
+          p.y = Math.max(nextY, floorY + 1);
+          p.state = 'IDLE';
+        } else {
+          p.y = Math.max(1, nextY);
+          p.state = 'CLIMB';
+          p.animTime += dt * 9;
+          window.GameAudio?.playClimb?.();
+        }
+        return;
+      }
+
+      // 2) 사다리 칸에서 ↑/W 누르면 2층으로 상승!
+      if (moveForwardHeld && !moveBackwardHeld && topLadderY !== null && p.y < topLadderY + 0.99) {
+        p.x = moveTowards(p.x, gx, ALIGN_SPEED * dt);
+        p.z = moveTowards(p.z, gz, ALIGN_SPEED * dt);
+        const nextY = p.y + CLIMB_SPEED * dt;
+        const headCellY = Math.ceil(nextY - 0.02);
+        if (this._isSolidForMovement(gx, headCellY, gz)) {
+          p.y = Math.min(nextY, headCellY - 1);
+        } else {
+          p.y = Math.min(nextY, topLadderY + 1.0);
+        }
+        p.state = 'CLIMB';
+        p.animTime += dt * 9;
+        window.GameAudio?.playClimb?.();
+        return;
+      }
+
+      // 3) 전진(↑/W: +1) 또는 후진(↓/S: -1)만 이동 처리 (좌/우 회전 키는 이동 없음)
+      const moveSign = moveForwardHeld && !moveBackwardHeld ? 1 : moveBackwardHeld && !moveForwardHeld ? -1 : 0;
+      if (moveSign !== 0) {
+        const snapY = Math.round(p.y);
+        p.y = moveTowards(p.y, snapY, ALIGN_SPEED * dt);
+
+        const mdx = dx * moveSign;
+        const mdz = dz * moveSign;
+        const curSpeed = this.powerTimer > 0 ? PLAYER_SPEED * POWER_SPEED_MULT : PLAYER_SPEED;
+        const sideBlocked = this._isSolidForMovement(gx + mdx, snapY, gz + mdz);
+        if (mdx !== 0) {
+          p.z = moveTowards(p.z, gz, ALIGN_SPEED * dt);
+          let nextX = p.x + mdx * curSpeed * dt;
+          const cx = Math.round(p.x);
+          if (mdx > 0 && this._isSolidForMovement(cx + 1, snapY, gz)) {
+            nextX = Math.min(nextX, cx);
+          } else if (mdx < 0 && this._isSolidForMovement(cx - 1, snapY, gz)) {
+            nextX = Math.max(nextX, cx);
+          }
+          p.x = THREE.MathUtils.clamp(nextX, 0, this.levelData.width - 1);
+        } else if (mdz !== 0) {
+          p.x = moveTowards(p.x, gx, ALIGN_SPEED * dt);
+          let nextZ = p.z + mdz * curSpeed * dt;
+          const cz = Math.round(p.z);
+          if (mdz > 0 && this._isSolidForMovement(gx, snapY, cz + 1)) {
+            nextZ = Math.min(nextZ, cz);
+          } else if (mdz < 0 && this._isSolidForMovement(gx, snapY, cz - 1)) {
+            nextZ = Math.max(nextZ, cz);
+          }
+          p.z = THREE.MathUtils.clamp(nextZ, 0, this.levelData.depth - 1);
+        }
+
+        if (sideBlocked && Math.abs(p.x - gx) < 0.02 && Math.abs(p.z - gz) < 0.02) {
+          p.state = 'IDLE';
+        } else {
+          p.state = 'WALK';
+          p.animTime += dt * 11;
+          window.GameAudio?.playStep?.();
+        }
+        return;
+      }
+
+      if (supportedBelow) {
+        p.y = moveTowards(p.y, curY, ALIGN_SPEED * dt);
+      }
+      p.state = ladderHere && !supportedBelow ? 'CLIMB' : 'IDLE';
+      return;
+    }
+
+    // =========================================================================
+    // [모드 B] 2층 이상(15° / 45° / 60° 피라미드 모드) 물리 조작
+    // =========================================================================
+    // 4) 수직 입력 처리: 사다리 오르기 (↑) / 사다리 내리기 & 로프 낙하 (↓)
+    if (input.climbUp && topLadderY !== null) {
+      const canClimbMore =
+        p.y < topLadderY + 1.0 - 0.001 &&
+        (ladderHere || p.y < topLadderY + 0.99);
+
+      if (canClimbMore) {
+        // 사다리 중앙으로 부드럽게 정렬하며 등반
+        p.x = moveTowards(p.x, gx, ALIGN_SPEED * dt);
+        p.z = moveTowards(p.z, gz, ALIGN_SPEED * dt);
+
+        const nextY = p.y + CLIMB_SPEED * dt;
+        const headCellY = Math.ceil(nextY - 0.02);
+        // 탈출 사다리가 최상층(height - 1)에 있을 때는 height까지 올라가도록 허용
+        const isTopEscape =
+          topLadderY === this.levelData.height - 1 &&
+          this.levelData.grid[topLadderY][gz][gx] === TILE3D.ESCAPE_LADDER &&
+          this.escapeActive;
+
+        if (!isTopEscape && this._isSolidForMovement(gx, headCellY, gz)) {
+          p.y = Math.min(nextY, headCellY - 1);
+        } else {
+          p.y = Math.min(nextY, topLadderY + 1.0);
+        }
+
+        p.state = 'CLIMB';
+        p.animTime += dt * 9;
+        window.GameAudio?.playClimb?.();
+        return;
+      }
+    }
+
+    if (input.climbDown) {
+      if (ladderHere || ladderBelow) {
+        p.x = moveTowards(p.x, gx, ALIGN_SPEED * dt);
+        p.z = moveTowards(p.z, gz, ALIGN_SPEED * dt);
+
+        const nextY = p.y - CLIMB_SPEED * dt;
+        const floorY = Math.floor(nextY - 0.001);
+        if (this._isSolidForMovement(gx, floorY, gz)) {
+          p.y = Math.max(nextY, floorY + 1);
+          p.state = 'IDLE';
+        } else {
+          p.y = Math.max(1, nextY);
+          p.state = 'CLIMB';
+          p.animTime += dt * 9;
+          window.GameAudio?.playClimb?.();
+        }
+        return;
+      }
+
+      // 로프에 매달려 있을 때 아래 키(↓/F) → 손 놓고 낙하!
+      if (onRopeNow) {
+        p.dropThroughTimer = 0.24;
+        p.y = curY - 0.09;
+        p.state = 'FALL';
+        p.wasFalling = true;
+        window.GameAudio?.playFall?.();
+        return;
+      }
+    }
+
+    // 5) 카메라 기준 4방향 수평 이동 (WASD) + 자동 회전 중 방향 잠금(Latch)
+    let screenDir = null;
+    if (input.up && !input.down) screenDir = 'up';
+    else if (input.down && !input.up) screenDir = 'down';
+    else if (input.left && !input.right) screenDir = 'left';
+    else if (input.right && !input.left) screenDir = 'right';
+
+    if (!screenDir) {
+      this.latchedScreenDir = null;
+      this.latchedWorldDir = null;
+    }
+
+    if (screenDir) {
+      if (screenDir !== this.latchedScreenDir || !this.latchedWorldDir) {
+        this.latchedScreenDir = screenDir;
+        this.latchedWorldDir = this._screenDirToWorldDir(screenDir);
+      }
+      const worldDir = this.latchedWorldDir;
+      p.facing = worldDir;
+      const { dx, dz } = worldDir;
+
+      // 사다리 중간에 걸려 있을 때는 가까운 정수 층(±0.28 이내)일 때만 옆으로 빠져나감
+      const snapY = Math.round(p.y);
+      if (Math.abs(p.y - snapY) > 0.28) {
+        // 아직 사다리 중간이라면 시선만 돌리고 등반 유지
+        p.state = 'CLIMB';
+        return;
+      }
+      // 옆 칸이 고체라면 사다리에서 이탈하지 않음
+      const sideBlocked = this._isSolidForMovement(gx + dx, snapY, gz + dz);
+
+      // 공중 단일 축 로프(- 또는 |)에서 직교 방향 공중으로 실수 이탈 방지 (가드 레일)
+      let ropeGuardBlocked = false;
+      if (onRopeNow && !supportedBelow) {
+        const ropeTile = this.levelData.grid[snapY][gz][gx];
+        const movingOffAxis =
+          (ropeTile === TILE3D.ROPE_X && dz !== 0) ||
+          (ropeTile === TILE3D.ROPE_Z && dx !== 0);
+        if (movingOffAxis) {
+          const nx = gx + dx;
+          const nz = gz + dz;
+          const neighborSafe =
+            this._isRope(nx, snapY, nz) ||
+            this._isClimbableLadder(nx, snapY, nz) ||
+            this._isSolidForMovement(nx, snapY - 1, nz) ||
+            this._isClimbableLadder(nx, snapY - 1, nz);
+          if (!neighborSafe) {
+            ropeGuardBlocked = true;
+          }
+        }
+      }
+
+      if (ropeGuardBlocked) {
+        p.y = moveTowards(p.y, snapY, ALIGN_SPEED * dt);
+        p.state = 'ROPE';
+        return;
+      }
+
+      // 수평 이동 시 y를 정수 층으로 매끄럽게 정렬 (파워 모드 속도 부스트 적용)
+      const curSpeed = this.powerTimer > 0 ? PLAYER_SPEED * POWER_SPEED_MULT : PLAYER_SPEED;
+      p.y = moveTowards(p.y, snapY, ALIGN_SPEED * dt);
+
+      if (dx !== 0) {
+        // Z축 코너링 자동 정렬
+        p.z = moveTowards(p.z, gz, ALIGN_SPEED * dt);
+        let nextX = p.x + dx * curSpeed * dt;
+        const cx = Math.round(p.x);
+        if (dx > 0 && this._isSolidForMovement(cx + 1, snapY, gz)) {
+          nextX = Math.min(nextX, cx);
+        } else if (dx < 0 && this._isSolidForMovement(cx - 1, snapY, gz)) {
+          nextX = Math.max(nextX, cx);
+        }
+        p.x = THREE.MathUtils.clamp(nextX, 0, this.levelData.width - 1);
+      } else if (dz !== 0) {
+        // X축 코너링 자동 정렬
+        p.x = moveTowards(p.x, gx, ALIGN_SPEED * dt);
+        let nextZ = p.z + dz * curSpeed * dt;
+        const cz = Math.round(p.z);
+        if (dz > 0 && this._isSolidForMovement(gx, snapY, cz + 1)) {
+          nextZ = Math.min(nextZ, cz);
+        } else if (dz < 0 && this._isSolidForMovement(gx, snapY, cz - 1)) {
+          nextZ = Math.max(nextZ, cz);
+        }
+        p.z = THREE.MathUtils.clamp(nextZ, 0, this.levelData.depth - 1);
+      }
+
+      if (sideBlocked && Math.abs(p.x - gx) < 0.02 && Math.abs(p.z - gz) < 0.02) {
+        p.state = onRopeNow ? 'ROPE' : ladderHere && !supportedBelow ? 'CLIMB' : 'IDLE';
+      } else {
+        p.state = onRopeNow && !supportedBelow ? 'ROPE' : 'WALK';
+        p.animTime += dt * 11;
+        window.GameAudio?.playStep?.();
+      }
+      return;
+    }
+
+    // 6) 입력이 없는 정지 상태
+    if (onRopeNow && !supportedBelow) {
+      p.y = moveTowards(p.y, curY, ALIGN_SPEED * dt);
+      p.state = 'ROPE';
+    } else if (ladderHere && !supportedBelow) {
+      p.state = 'CLIMB';
+    } else {
+      if (supportedBelow) {
+        p.y = moveTowards(p.y, curY, ALIGN_SPEED * dt);
+      }
+      p.state = 'IDLE';
+    }
+  }
+
+  /** 3D 금괴 수집 체크 */
+  _checkGoldCollection() {
+    for (const item of this.goldItems) {
+      if (item.collected) continue;
+      const dist = Math.hypot(
+        this.player.x - item.x,
+        this.player.y - item.y,
+        this.player.z - item.z
+      );
+      if (dist < 0.62) {
+        item.collected = true;
+        item.group.visible = false;
+        this.collectedGold += 1;
+        this.score += 100;
+
+        this._spawnParticles(item.group.position, this.mat.particleGold, 10);
+        window.GameAudio?.playGold?.();
+
+        // 1층 미로 금괴 획득 시에만 팩맨 빨간 파워 모드 발동 (2층 이상은 정통 3D 로드러너!)
+        if (item.y === 1 && this.currentFloorIndex === 0) {
+          this._activatePowerMode();
+        }
+
+        if (this.collectedGold >= this.totalGold && !this.escapeActive) {
+          this._activateEscapeLadders();
+        }
+        this._syncHUD();
+      }
+    }
+  }
+
+  /**
+   * 팩맨 파워 모드(RED OVERDRIVE) 발동:
+   * - 6.5초간 플레이어 & 1인칭 시야가 빨간색으로 변신하고 속도가 +42% 빨라집니다.
+   * - 모든 가드가 파란색 취약 상태로 변해 도망치며, 접촉하면 가드를 먹어 치웁니다!
+   */
+  _activatePowerMode() {
+    const wasActive = this.powerTimer > 0;
+    this.powerTimer = POWER_MODE_DURATION;
+    if (!wasActive) {
+      this.powerCombo = 0;
+    }
+    this._applyPowerVisuals();
+    this.showBanner('🔥 RED POWER MODE! 속도 UP + 파란 가드를 추격해 먹어 치우세요!');
+  }
+
+  /** 파워 모드 카운트다운 및 종료 시 일반 상태 복구 */
+  _updatePowerMode(dt) {
+    if (this.powerTimer <= 0) return;
+    this.powerTimer = Math.max(0, this.powerTimer - dt);
+    this._applyPowerVisuals();
+    if (this.powerTimer === 0) {
+      this.powerCombo = 0;
+      this.showBanner('파워 모드 종료 — 금괴를 먹어 다시 빨간 파워 모드를 발동하세요!');
+    }
+  }
+
+  /** 플레이어·가드 3D 재질, 1인칭 레드 라이트/FOV, 화면 비네트·게이지 동기화 */
+  _applyPowerVisuals() {
+    const active = this.powerTimer > 0;
+    const warning = active && this.powerTimer <= POWER_WARN_TIME;
+    const flash = warning && Math.floor(this.powerTimer * 10) % 2 === 0;
+
+    // 1) 3인칭 플레이어 갑옷 & 발밑 링 (빨간색 변신!)
+    if (this.playerRig) {
+      const armorMat = active && !flash ? this.mat.playerPowerArmor : this.mat.playerArmor;
+      const limbMat = active && !flash ? this.mat.playerPowerLimb : this.mat.playerLimb;
+      this.playerRig.parts.torso.material = armorMat;
+      this.playerRig.parts.head.material = armorMat;
+      this.playerRig.parts.leftArm.material = limbMat;
+      this.playerRig.parts.rightArm.material = limbMat;
+      this.playerRig.parts.leftLeg.material = limbMat;
+      this.playerRig.parts.rightLeg.material = limbMat;
+    }
+    if (this.playerDropRing) {
+      this.playerDropRing.material = active ? this.mat.dropRingPower : this.mat.dropRingPlayer;
+    }
+
+    // 2) 가드 갑옷 (1층 한정 파워 모드 중 1층 가드만 파란색 취약 + 종료 직전 깜빡임!)
+    for (const gr of this.guardRecords) {
+      const is1FGuard = Math.round(gr.y) === 1;
+      const gArmor =
+        active && is1FGuard
+          ? flash
+            ? this.mat.guardFrightFlashArmor
+            : this.mat.guardFrightArmor
+          : this.mat.guardArmor;
+      gr.parts.torso.material = gArmor;
+      gr.parts.head.material = gArmor;
+    }
+
+    // 3) 1인칭 레드 헤드라이트 & 와이드 질주 FOV
+    if (this.playerTorchLight && this.isFirstPerson && this.mode === 'PLAYING') {
+      this.playerTorchLight.color.setHex(active ? 0xff2a4b : 0xe0f2fe);
+      this.playerTorchLight.intensity = active ? 2.2 : 1.4;
+    }
+    if (this.isFirstPerson && this.mode === 'PLAYING') {
+      this.targetFov = active ? 70 : 64;
+    }
+
+    // 4) 화면 레드 비네트, 상단 파워 게이지, 상시 레이더 레드 테두리 동기화
+    if (this.powerVignetteEl) {
+      this.powerVignetteEl.hidden = !active;
+      this.powerVignetteEl.classList.toggle('is-warning', warning);
+    }
+    if (this.powerHudBarEl) {
+      this.powerHudBarEl.hidden = !active;
+      if (active) {
+        if (this.powerHudTimeEl) this.powerHudTimeEl.textContent = `${this.powerTimer.toFixed(1)}s`;
+        if (this.powerHudFillEl) {
+          this.powerHudFillEl.style.width = `${Math.max(0, (this.powerTimer / POWER_MODE_DURATION) * 100)}%`;
+        }
+      }
+    }
+    if (this.radarWrapEl) {
+      this.radarWrapEl.classList.toggle('is-power-mode', active);
+    }
+  }
+
+  /**
+   * 팩맨 스타일 미로 가드 순찰 · 파워 모드 공포 도주 · 접촉 먹기(처치) 및 리스폰
+   */
+  _updateGuards(dt) {
+    const p = this.player;
+    const isPower = this.powerTimer > 0;
+    const guardSpeed = isPower ? GUARD_FLEE_SPEED : GUARD_PATROL_SPEED;
+
+    for (const gr of this.guardRecords) {
+      const is1FGuard = Math.round(gr.y) === 1;
+      const guardPowerVuln = isPower && is1FGuard && this.currentFloorIndex === 0;
+      const curGuardSpeed = guardPowerVuln ? GUARD_FLEE_SPEED : GUARD_PATROL_SPEED;
+
+      // 먹힌 가드 리스폰 카운트다운
+      if (gr.eaten) {
+        gr.respawnTimer -= dt;
+        if (gr.respawnTimer <= 0) {
+          gr.eaten = false;
+          gr.x = gr.spawnX;
+          gr.y = gr.spawnY;
+          gr.z = gr.spawnZ;
+          gr.group.visible = true;
+          gr.ring.visible = true;
+          gr.group.position.copy(this._gridToWorld(gr.x, gr.y, gr.z));
+          this._placeDropRing(gr.ring, gr.x, gr.y, gr.z);
+          window.GameAudio?.playGuardRespawn?.();
+          this._syncHUD();
+        }
+        continue;
+      }
+
+      const gx = Math.round(gr.x);
+      const gy = Math.round(gr.y);
+      const gz = Math.round(gr.z);
+
+      // 셀 중심 부근에서 다음 진행 방향 선택 (팩맨 유령 스타일: 벽 회피 + 파워 모드 시 도주!)
+      const nearCenter = Math.abs(gr.x - gx) < 0.08 && Math.abs(gr.z - gz) < 0.08;
+      if (nearCenter) {
+        const validDirs = CARDINAL_DIRS.filter((d) => {
+          const nx = gx + d.dx;
+          const nz = gz + d.dz;
+          if (!this._inBounds(nx, gy, nz)) return false;
+          if (this._isSolidForMovement(nx, gy, nz)) return false;
+          // 낭떠러지로 떨어지지 않도록 바닥이나 사다리가 지지되는 칸만 순찰
+          return (
+            this._isSolidForMovement(nx, gy - 1, nz) ||
+            this._isClimbableLadder(nx, gy - 1, nz) ||
+            this._isClimbableLadder(nx, gy, nz)
+          );
+        });
+
+        if (validDirs.length > 0) {
+          // 막다른 길이 아니면 급유턴 방지
+          const nonReverse = validDirs.filter(
+            (d) => !(d.dx === -gr.dir.dx && d.dz === -gr.dir.dz)
+          );
+          const candidates = nonReverse.length > 0 ? nonReverse : validDirs;
+
+          if (guardPowerVuln && Math.abs(p.y - gr.y) < 1.5) {
+            // 1층 파워 모드: 플레이어로부터 최대한 멀어지는 방향 선택 (공포 도주!)
+            candidates.sort((a, b) => {
+              const distA = Math.hypot(gx + a.dx - p.x, gz + a.dz - p.z);
+              const distB = Math.hypot(gx + b.dx - p.x, gz + b.dz - p.z);
+              return distB - distA;
+            });
+            gr.dir = candidates[0];
+          } else if (Math.abs(p.y - gr.y) < 1.5 && Math.hypot(gr.x - p.x, gr.z - p.z) < 7.5) {
+            // 일반 모드 + 같은 층 근거리: 플레이어 쪽으로 가볍게 접근
+            candidates.sort((a, b) => {
+              const distA = Math.hypot(gx + a.dx - p.x, gz + a.dz - p.z);
+              const distB = Math.hypot(gx + b.dx - p.x, gz + b.dz - p.z);
+              return distA - distB;
+            });
+            gr.dir = candidates[0];
+          } else {
+            // 평소 미로 순찰: 직진 가능하면 유지, 교차로면 자연스럽게 분기
+            const keepDir = candidates.find((d) => d.key === gr.dir.key);
+            if (!keepDir || candidates.length >= 3) {
+              gr.dir = candidates[Math.floor(Math.random() * candidates.length)];
+            } else {
+              gr.dir = keepDir;
+            }
+          }
+        }
+      }
+
+      // 가드 수평 이동 및 벽 충돌 클램프
+      if (gr.dir.dx !== 0) {
+        gr.z = moveTowards(gr.z, gz, ALIGN_SPEED * dt);
+        let nx = gr.x + gr.dir.dx * curGuardSpeed * dt;
+        if (gr.dir.dx > 0 && this._isSolidForMovement(gx + 1, gy, gz)) nx = Math.min(nx, gx);
+        if (gr.dir.dx < 0 && this._isSolidForMovement(gx - 1, gy, gz)) nx = Math.max(nx, gx);
+        gr.x = nx;
+      } else if (gr.dir.dz !== 0) {
+        gr.x = moveTowards(gr.x, gx, ALIGN_SPEED * dt);
+        let nz = gr.z + gr.dir.dz * curGuardSpeed * dt;
+        if (gr.dir.dz > 0 && this._isSolidForMovement(gx, gy, gz + 1)) nz = Math.min(nz, gz);
+        if (gr.dir.dz < 0 && this._isSolidForMovement(gx, gy, gz - 1)) nz = Math.max(nz, gz);
+        gr.z = nz;
+      }
+
+      // 가드 3D 메시 위치·시선·걷기 관절 애니메이션 & 드롭 링 갱신
+      gr.animTime += dt * (guardPowerVuln ? 12 : 8.5);
+      const gWorld = this._gridToWorld(gr.x, gr.y, gr.z);
+      gr.group.position.copy(gWorld);
+      gr.group.rotation.y = Math.atan2(gr.dir.dx, gr.dir.dz);
+      const swing = Math.sin(gr.animTime) * 0.65;
+      gr.parts.leftArm.rotation.x = swing;
+      gr.parts.rightArm.rotation.x = -swing;
+      gr.parts.leftLeg.rotation.x = -swing;
+      gr.parts.rightLeg.rotation.x = swing;
+      this._placeDropRing(gr.ring, gr.x, gr.y, gr.z);
+
+      // 플레이어와 접촉 판정! (1층 파워 모드에서만 가드 처치 가능, 2층 이상은 정통 로드러너!)
+      const hitDist = Math.hypot(p.x - gr.x, p.y - gr.y, p.z - gr.z);
+      if (hitDist < 0.74) {
+        if (guardPowerVuln) {
+          // 🔥 1층 빨간 파워 모드: 가드 먹기(처치) 성공!
+          gr.eaten = true;
+          gr.respawnTimer = GUARD_RESPAWN_TIME;
+          gr.group.visible = false;
+          gr.ring.visible = false;
+
+          this.powerCombo += 1;
+          this.eatenGuardsCount += 1;
+          const bonus = 200 * Math.pow(2, Math.min(3, this.powerCombo - 1));
+          this.score += bonus;
+
+          this._spawnParticles(gWorld, this.mat.particlePowerRed, 9);
+          this._spawnParticles(gWorld, this.mat.particlePowerBlue, 9);
+          window.GameAudio?.playGuardCrush?.();
+          this._syncHUD();
+          this.showBanner(`💥 1층 가드 처치! (+${bonus}점 · ${this.powerCombo} COMBO!)`);
+        } else {
+          // 일반 모드 또는 2층 이상: 가드에게 붙잡힘!
+          const msg =
+            this.currentFloorIndex === 0
+              ? '가드에게 붙잡혔습니다! 1층 금괴를 먹어 빨간 파워 모드로 반격하세요!'
+              : '가드에게 붙잡혔습니다! 2층 이상에서는 ←/→ 땅 파기 함정으로 가드를 따돌리세요!';
+          this._handlePlayerDeath(msg);
+          return;
+        }
+      }
+    }
+  }
+
+  /** 모든 금괴 수집 시 옥상 탈출 광선 사다리(S) 활성화 */
+  _activateEscapeLadders() {
+    this.escapeActive = true;
+    for (const entry of this.escapeEntries) {
+      for (const rung of entry.rungs) {
+        rung.material = this.mat.escapeRungActive;
+      }
+      if (entry.beam) {
+        entry.beam.visible = true;
+      }
+    }
+    window.GameAudio?.playEscapeOpen?.();
+    this.showBanner('✨ 모든 금괴 획득! 옥상의 황금 탈출 사다리를 타고 올라가 탈출하세요!');
+  }
+
+  /**
+   * 2·3층 바닥 벽돌에 숨겨진 히든 박스(인베이더/갤럭시) 3D 오브젝트 생성
+   * - 파기 전: 벽돌 윗면에 은은하게 맥동하는 보라/핑크 시크릿 힌트 링만 표시
+   * - 땅 파기 후: 벽돌 바로 위 공간(y+1)에 안전하게 회전 '?' 워프 박스 스폰
+   */
+  _createHiddenBoxes() {
+    const specs = this.levelData?.hiddenBoxes || [];
+    for (const spec of specs) {
+      const brickRec = this.brickMap.get(voxelKey(spec.x, spec.y, spec.z));
+      if (!brickRec) continue;
+
+      const isGalaga = spec.gameType === 'GALAGA';
+
+      // 1) 파기 전 벽돌 윗면의 은은한 시크릿 반짝임 링
+      const hintRing = new THREE.Mesh(
+        this.geo.hiddenHintRing,
+        isGalaga ? this.hiddenAssets.matHintGalaga : this.hiddenAssets.matHintInvaders
+      );
+      hintRing.position.copy(brickRec.worldPos);
+      hintRing.position.y += 0.505;
+      this.worldGroup.add(hintRing);
+
+      // 2) 파낸 뒤 바로 위 칸(y + 1)에 떠오르는 '?' 히든 박스
+      const spawnPos = this._gridToWorld(spec.x, spec.y + 1, spec.z);
+      const boxGroup = new THREE.Group();
+      boxGroup.position.copy(spawnPos);
+      boxGroup.visible = false;
+
+      const cube = new THREE.Mesh(
+        this.geo.hiddenBox,
+        isGalaga ? this.hiddenAssets.matGalaga : this.hiddenAssets.matInvaders
+      );
+      cube.castShadow = true;
+      boxGroup.add(cube);
+
+      const halo = new THREE.Mesh(
+        this.geo.hiddenHalo,
+        isGalaga ? this.hiddenAssets.matHaloGalaga : this.hiddenAssets.matHaloInvaders
+      );
+      halo.rotation.x = Math.PI / 2;
+      boxGroup.add(halo);
+
+      this.worldGroup.add(boxGroup);
+
+      this.hiddenBoxes.push({
+        ...spec,
+        hintRing,
+        boxGroup,
+        cube,
+        halo,
+        baseY: spawnPos.y,
+        phase: (spec.x + spec.z) * 0.9,
+        revealed: false,
+        consumed: false
+      });
+    }
+  }
+
+  /** 특정 벽돌(tx, ty, tz) 굴착 시 숨겨진 히든 박스를 바로 위 공간(ty + 1)에 출현 */
+  _revealHiddenBoxAt(tx, ty, tz) {
+    for (const hb of this.hiddenBoxes) {
+      if (hb.revealed || hb.consumed) continue;
+      if (hb.x === tx && hb.y === ty && hb.z === tz) {
+        hb.revealed = true;
+        hb.hintRing.visible = false;
+        hb.boxGroup.visible = true;
+        this._spawnParticles(hb.boxGroup.position, this.mat.particleGold, 16);
+        window.GameAudio?.playEscapeOpen?.();
+        const gameLabel = hb.gameType === 'GALAGA' ? '🚀 갤럭시(갤러그)' : '👾 스페이스 인베이더';
+        this.showBanner(
+          `🎁 히든 박스 발견! 박스를 먹으면 [${gameLabel}] 워프 챌린지가 시작됩니다!`
+        );
+      }
+    }
+  }
+
+  /** 진행 중인 모든 이동·터치·1인칭 입력 초기화 (미니게임 진입/복귀 시 잔류 입력 방지) */
+  _clearAllMovementInputs() {
+    for (const k of Object.keys(this.keys)) this.keys[k] = false;
+    for (const k of Object.keys(this.touchKeys)) this.touchKeys[k] = false;
+    this.fpsHeldKeys.clear();
+    this.pendingFpsTurn = null;
+    this.digQueuedMode = null;
+  }
+
+  /** 발견된 히든 박스 획득 감지 -> 인베이더 / 갤럭시 미니게임 진입 */
+  _checkHiddenBoxCollection() {
+    for (const hb of this.hiddenBoxes) {
+      if (!hb.revealed || hb.consumed) continue;
+      const dx = this.player.x - hb.x;
+      const dy = this.player.y - (hb.y + 1);
+      const dz = this.player.z - hb.z;
+      if (Math.hypot(dx, dz) <= 0.56 && Math.abs(dy) <= 0.65) {
+        hb.consumed = true;
+        hb.boxGroup.visible = false;
+        this._clearAllMovementInputs();
+        this.mode = 'MINIGAME';
+        playRetroSfx('warp');
+
+        this.arcade.start({
+          type: hb.gameType,
+          stageNum: this.currentStageNum,
+          warpLabel: hb.warpTarget.label,
+          onWin: (res) => {
+            const totalGain = (res?.score || 0) + (res?.bonus || 400);
+            this._warpPlayerToTarget(hb.warpTarget, totalGain);
+          },
+          onLose: () => {
+            this.mode = 'PLAYING';
+            this.accumulator = 0;
+            this._clearAllMovementInputs();
+            this.showBanner('원래 위치로 안전 복귀했습니다! (3D 목숨 차감 없음)');
+          },
+          onAbort: () => {
+            this.mode = 'PLAYING';
+            this.accumulator = 0;
+            this._clearAllMovementInputs();
+            this.showBanner('미니게임을 종료하고 3D 월드로 돌아왔습니다.');
+          }
+        });
+        return;
+      }
+    }
+  }
+
+  /** 공간이동(워프) 3D 빛기둥 VFX 생성 */
+  _spawnWarpBeamVfx(worldPos) {
+    const beam = new THREE.Mesh(this.geo.warpBeam, this.hiddenAssets.matWarpBeam.clone());
+    beam.position.set(worldPos.x, worldPos.y + 2.2, worldPos.z);
+    this.worldGroup.add(beam);
+    this.warpBeams.push({ mesh: beam, life: 0.95, maxLife: 0.95 });
+  }
+
+  /** 인베이더/갤럭시 클리어 시 지정된 위층 안전 좌표로 플레이어 공간이동(워프) */
+  _warpPlayerToTarget(target, bonusPoints) {
+    const fromPos = this._gridToWorld(this.player.x, this.player.y, this.player.z);
+    this._spawnWarpBeamVfx(fromPos);
+    this._spawnParticles(fromPos, this.mat.particleGold, 16);
+
+    this.score += bonusPoints;
+    this.powerTimer = 0; // 2층 이상 공간이동 시 1층 파워 모드 안전 종료
+    this.powerCombo = 0;
+
+    this.player.x = target.x;
+    this.player.y = target.y;
+    this.player.z = target.z;
+    this.player.state = 'IDLE';
+    this.player.wasFalling = false;
+    this.player.digTimer = 0;
+    this.player.dropThroughTimer = 0;
+
+    const destPos = this._gridToWorld(target.x, target.y, target.z);
+    if (this.playerRig) {
+      this.playerRig.root.position.copy(destPos);
+    }
+    if (this.playerDropRing) {
+      this._placeDropRing(this.playerDropRing, target.x, target.y, target.z);
+    }
+    this._spawnWarpBeamVfx(destPos);
+    this._spawnParticles(destPos, this.mat.particleGold, 22);
+
+    this._syncFloorProfileFromY(true);
+    this._clearAllMovementInputs();
+    this.accumulator = 0;
+    this.mode = 'PLAYING';
+    this._syncHUD();
+    playRetroSfx('warp');
+    this.showBanner(`✨ 공간이동 성공! [${target.label}]에 도착했습니다! (+${bonusPoints}점)`);
+  }
+
+  /** 탈출 사다리(S) 최상단 도달 -> 테트리스 최종 관문 실행 -> 통과 시 다음 판 이동 */
+  _checkEscapeClear() {
+    if (!this.escapeActive || this.mode !== 'PLAYING') return;
+    const gx = Math.round(this.player.x);
+    const gz = Math.round(this.player.z);
+    const topTile = this._getRawTile(gx, this.levelData.height - 1, gz);
+
+    if (
+      topTile === TILE3D.ESCAPE_LADDER &&
+      this.player.y >= this.levelData.height - 0.25
+    ) {
+      this._clearAllMovementInputs();
+      this.mode = 'MINIGAME';
+
+      this.arcade.start({
+        type: 'TETRIS',
+        stageNum: this.currentStageNum,
+        targetLines: this.levelData.tetrisTargetLines || 2,
+        onWin: (res) => this._completeStageClear(res),
+        onLose: () => this._returnFromFailedTetris(),
+        onAbort: () => this._returnFromFailedTetris()
+      });
+    }
+  }
+
+  /** 테트리스 관문 실패/중단 시 최상층 사다리 한 칸 아래로 안전 복귀 (언제든 재도전 가능) */
+  _returnFromFailedTetris() {
+    this.player.y = Math.max(1, this.levelData.height - 1.25);
+    this.player.state = 'CLIMB';
+    this._clearAllMovementInputs();
+    this.accumulator = 0;
+    this.mode = 'PLAYING';
+    this.showBanner('최상층 사다리로 복귀했습니다! 다시 꼭대기로 올라가 테트리스 관문에 재도전하세요.');
+  }
+
+  /**
+   * 레트로 미니게임(인베이더 / 갤럭시 / 테트리스) 단독 미리보기(연습 모드) 실행
+   * - 현재 3D 진행 상태(mode)를 보존한 뒤 미니게임이 끝나면 안전하게 원래 화면으로 복귀합니다.
+   */
+  launchMinigamePreview(gameType) {
+    const validTypes = ['INVADERS', 'GALAGA', 'TETRIS'];
+    if (!validTypes.includes(gameType)) return;
+    if (this.mode === 'MINIGAME') return;
+
+    const prevMode = this.mode;
+    const labelMap = {
+      INVADERS: '👾 스페이스 인베이더',
+      GALAGA: '🚀 갤럭시(갤러그)',
+      TETRIS: '🧱 테트리스 관문'
+    };
+
+    this._clearAllMovementInputs();
+    this.mode = 'MINIGAME';
+
+    const restore = (msg) => {
+      this.mode = prevMode;
+      this.accumulator = 0;
+      this._clearAllMovementInputs();
+      this.showBanner(msg);
+    };
+
+    this.arcade.start({
+      type: gameType,
+      stageNum: this.currentStageNum,
+      targetLines: this.levelData?.tetrisTargetLines || 2,
+      warpLabel: '미리보기 완료 (3D 복귀)',
+      onWin: () => restore(`✨ ${labelMap[gameType]} 미리보기 클리어! 원래 3D 화면으로 복귀했습니다.`),
+      onLose: () => restore(`${labelMap[gameType]} 미리보기를 마치고 3D 화면으로 복귀했습니다.`),
+      onAbort: () => restore(`${labelMap[gameType]} 미리보기를 닫고 3D 화면으로 복귀했습니다.`)
+    });
+  }
+
+  /** 테트리스 최종 관문 통과 후 실제 스테이지 클리어 처리 */
+  _completeStageClear(tetrisResult) {
+    this.mode = 'CLEAR';
+    const clearBonus = 500 + (tetrisResult?.score || 0) + (tetrisResult?.bonus || 0);
+    this.score += clearBonus;
+    window.GameAudio?.playStageClear?.();
+    this._syncHUD();
+
+    const hasNext = this.currentStageNum < PROTOTYPE_STAGES_3D.length;
+    this._showOverlay({
+      badge: `CUBE 0${this.currentStageNum} CLEAR`,
+      title: '테트리스 관문 돌파 & 큐브 탈출 성공!',
+      desc: hasNext
+        ? `테트리스 관문 포함 +${clearBonus}점 획득! 현재 총점 ${String(this.score).padStart(6, '0')}점으로 다음 판에 도전하세요.`
+        : `모든 3D 피라미드 큐브와 테트리스 최종 관문을 정복했습니다! 총점 ${String(this.score).padStart(6, '0')}점`,
+      primaryLabel: hasNext ? '다음 판으로 이동 ▶' : 'CUBE 01부터 다시 플레이',
+      onPrimary: () => {
+        this.themeOverrideIndex = null;
+        this.loadStage(hasNext ? this.currentStageNum + 1 : 1);
+      },
+      secondaryLabel: '현재 큐브 다시 하기',
+      onSecondary: () => this.loadStage(this.currentStageNum)
+    });
+  }
+
+  /** 플레이어 압사/실패 처리 */
+  _handlePlayerDeath(reason) {
+    this.player.state = 'DEAD';
+    this.lives = Math.max(0, this.lives - 1);
+    window.GameAudio?.playFail?.();
+    this._syncHUD();
+
+    if (this.lives <= 0) {
+      this.mode = 'GAME_OVER';
+      this._showOverlay({
+        badge: 'GAME OVER',
+        title: '생명을 모두 소진했습니다',
+        desc: `${reason} 최종 점수 ${String(this.score).padStart(6, '0')}점`,
+        primaryLabel: '새 게임 시작 (생명 5)',
+        onPrimary: () => this.loadStage(this.currentStageNum, { resetLives: true }),
+        secondaryLabel: '스테이지 선택',
+        onSecondary: () => {
+          this._hideOverlay();
+          this.stageDialog.showModal();
+        }
+      });
+    } else {
+      this.mode = 'DEAD';
+      this._showOverlay({
+        badge: 'CRUSHED',
+        title: '작전 실패!',
+        desc: `${reason} (남은 생명: × ${this.lives})`,
+        primaryLabel: '현재 큐브 재도전 (↻)',
+        onPrimary: () => this.loadStage(this.currentStageNum),
+        secondaryLabel: '스테이지 선택',
+        onSecondary: () => {
+          this._hideOverlay();
+          this.stageDialog.showModal();
+        }
+      });
+    }
+  }
+
+  togglePause() {
+    if (this.mode === 'PLAYING') {
+      this.mode = 'PAUSED';
+      this._syncHUD();
+      this._showOverlay({
+        badge: 'PAUSED',
+        title: '일시정지',
+        desc: 'WASD 4방향 이동 · ↑/↓ 사다리 · Space 앞 발밑 땅 파기 · Q/E 90° 회전',
+        primaryLabel: '계속 플레이 (P)',
+        onPrimary: () => this.togglePause(),
+        secondaryLabel: '현재 큐브 재시작',
+        onSecondary: () => this.loadStage(this.currentStageNum)
+      });
+    } else if (this.mode === 'PAUSED') {
+      this.mode = 'PLAYING';
+      this._hideOverlay();
+      this._syncHUD();
+    }
+  }
+
+  _showOverlay({ badge, title, desc, primaryLabel, onPrimary, secondaryLabel, onSecondary }) {
+    if (!this.overlay) return;
+    this.overlayBadge.textContent = badge;
+    this.overlayTitle.textContent = title;
+    this.overlayDesc.textContent = desc;
+    this.overlayPrimaryBtn.textContent = primaryLabel;
+    this.overlaySecondaryBtn.textContent = secondaryLabel;
+
+    this._overlayPrimaryAction = onPrimary;
+    this._overlaySecondaryAction = onSecondary;
+    this.overlay.hidden = false;
+  }
+
+  _hideOverlay() {
+    if (this.overlay) this.overlay.hidden = true;
+  }
+
+  /* ==========================================================================
+   * 7. 지형 정찰(Preview), 스마트 자동 오빗 회전, 부감 전환, Auto-Cutaway
+   * ========================================================================== */
+
+  _setPreviewBarVisible(visible) {
+    if (this.previewBar) {
+      this.previewBar.hidden = !visible;
+    }
+  }
+
+  _updatePreviewUI() {
+    if (this.previewCountdownEl) {
+      this.previewCountdownEl.textContent = `${Math.max(1, Math.ceil(this.previewTimer))}초`;
+    }
+  }
+
+  /** 지형 파악(정찰) 시간을 +5초 연장합니다. */
+  extendPreviewTime(extraSeconds = 5) {
+    if (this.mode !== 'PREVIEW') return;
+    this.previewTimer = Math.min(30, this.previewTimer + extraSeconds);
+    this._updatePreviewUI();
+    window.GameAudio?.playClick?.();
+    this.showBanner(`🔍 지형 파악 시간 +${extraSeconds}초 연장 (남은 시간: ${Math.ceil(this.previewTimer)}초)`);
+  }
+
+  /** 지형 정찰을 마치고 현재 층(1층 0° 완전 1인칭)으로 다이빙하며 게임을 시작합니다. */
+  startPlayingFromPreview() {
+    if (this.mode !== 'PREVIEW') return;
+    this.mode = 'PLAYING';
+    this.previewTimer = 0;
+    this._setPreviewBarVisible(false);
+
+    // 현재 층(1층: 0° 완전 1인칭 미로) 프로필로 즉시 전환하며 부드럽게 줌인
+    this._syncFloorProfileFromY(true);
+    window.GameAudio?.playCameraSwitch?.();
+    this._syncHUD();
+    this._syncFloorModeUI();
+    this.showBanner('🚀 1층 1인칭 미로 진입! ↑/↓(W/S) 전진·후진 · ←/→(A/D) 제자리 좌·우 90° 회전');
+  }
+
+  /** 현재 층의 카메라 프로필 객체 반환 */
+  _getCurrentFloorProfile() {
+    if (!this.levelData || !this.levelData.floorProfiles) return null;
+    const idx = Math.max(0, Math.min(this.levelData.floorProfiles.length - 1, this.currentFloorIndex));
+    return this.levelData.floorProfiles[idx];
+  }
+
+  /**
+   * 플레이어 높이(y)에 따라 층(1F → 2F → 3F → 4F)과 카메라 각도(0° → 15° → 45° → 60°)를 자동 전환
+   * - 경계선 ±0.15칸 히스테리시스로 층 경계에서 시점이 깜빡이는 현상을 방지합니다.
+   */
+  _syncFloorProfileFromY(forceApply = false) {
+    if (!this.levelData || !this.levelData.floorProfiles) return;
+    if (this.mode === 'PREVIEW') return;
+
+    const profiles = this.levelData.floorProfiles;
+    const maxIdx = profiles.length - 1;
+    let nextIdx = this.currentFloorIndex;
+
+    if (forceApply) {
+      nextIdx = Math.max(0, Math.min(maxIdx, Math.floor((this.player.y - 0.1) / 2)));
+    } else {
+      // 위로 상승 체크
+      while (nextIdx < maxIdx) {
+        const boundary = 2.0 + nextIdx * 2.0;
+        if (this.player.y >= boundary + 0.15) {
+          nextIdx += 1;
+        } else {
+          break;
+        }
+      }
+      // 아래로 하강 체크
+      while (nextIdx > 0) {
+        const boundary = 2.0 + (nextIdx - 1) * 2.0;
+        if (this.player.y <= boundary - 0.15) {
+          nextIdx -= 1;
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (!forceApply && nextIdx === this.currentFloorIndex) return;
+
+    const prevIdx = this.currentFloorIndex;
+    this.currentFloorIndex = nextIdx;
+    const profile = profiles[nextIdx];
+    this.highAngleOverride = false;
+    this.latchedScreenDir = null;
+    this.latchedWorldDir = null;
+    this.fpsHeldKeys.clear();
+    this.pendingFpsTurn = null;
+
+    if (profile.isFps) {
+      // 1층: 0° 완전 1인칭 울펜슈타인 미로 모드 진입
+      this.isFirstPerson = true;
+      this._syncFpsYawFromFacing();
+      this.targetFov = 64;
+      if (!forceApply && prevIdx > 0) {
+        window.GameAudio?.playCameraSwitch?.();
+        this.showBanner('🧭 1층 미로 진입 — 0° 완전 1인칭 시점 전환');
+      }
+    } else {
+      // 2층 이상: 15° -> 45° -> 60° 정통 3D 로드러너 피라미드 모드 (1층 파워 모드 즉시 종료!)
+      this.isFirstPerson = false;
+      if (this.powerTimer > 0) {
+        this.powerTimer = 0;
+        this.powerCombo = 0;
+      }
+      if (prevIdx === 0) {
+        // 1층에서 보던 정면 방향의 등 뒤에서 15°로 자연스럽게 빠져나오도록 오빗 각도 정렬
+        this._syncThirdPersonYawFromFacing();
+      }
+      this.targetPitch = THREE.MathUtils.degToRad(profile.pitchDeg);
+      this.targetDistance = profile.distance;
+      this.targetFov = 42;
+      if (!forceApply) {
+        window.GameAudio?.playCameraSwitch?.();
+        this.showBanner(
+          nextIdx === maxIdx
+            ? `🏔️ ${profile.floorNumber}층 옥상 도달! ${profile.pitchDeg}° 전략 탑뷰 전개`
+            : `🪜 ${profile.floorNumber}층 진입! 카메라 ${profile.pitchDeg}° 전환 — 바닥 W/A/S/D 표식을 보고 이동하세요`
+        );
+      }
+    }
+
+    this._applyVisualModeVisibility();
+    this._syncFloorModeUI();
+    this._syncHUD();
+  }
+
+  /** 1인칭 ↔ 3인칭 전환 시 캐릭터 메시·드롭 링·크로스헤어 가시성 동기화 (미로 레이더는 상시 표시!) */
+  _applyVisualModeVisibility() {
+    const fpsActive = this.isFirstPerson && this.mode === 'PLAYING';
+    if (this.playerRig) {
+      this.playerRig.root.visible = !fpsActive;
+    }
+    if (this.playerDropRing) {
+      this.playerDropRing.visible = !fpsActive;
+    }
+    if (this.playerTorchLight) {
+      this.playerTorchLight.intensity = fpsActive ? (this.powerTimer > 0 ? 2.2 : 1.4) : 0;
+    }
+    if (this.fpsHudEl) {
+      this.fpsHudEl.hidden = !fpsActive;
+    }
+    // 팩맨 스타일 미로 레이더는 1층~옥상 모든 층에서 상시 표시!
+    if (this.radarWrapEl) {
+      this.radarWrapEl.hidden = false;
+    }
+    this._applyPowerVisuals();
+  }
+
+  /** 현재 층(1층 1인칭 vs 2층+ 피라미드)에 맞춰 하단 PC 조작 안내 바 동적 전환 */
+  _syncFloorModeUI() {
+    if (!this.desktopHintEl) return;
+    if (this.isFirstPerson && this.mode === 'PLAYING') {
+      this.desktopHintEl.innerHTML =
+        '<strong>1층 1인칭 팩맨 미로</strong> · <kbd>↑</kbd>/<kbd>↓</kbd>(<kbd>W</kbd>/<kbd>S</kbd>) 전진·후진 · <kbd>←</kbd>/<kbd>→</kbd>(<kbd>A</kbd>/<kbd>D</kbd>) 제자리 좌·우 회전 · 사다리에서 <kbd>↑</kbd> 2층 등반';
+    } else {
+      this.desktopHintEl.innerHTML =
+        '바닥 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 표식 보고 이동 · ' +
+        '사다리/낙하: <kbd>↑</kbd>/<kbd>↓</kbd> · 좌/우 파기: <kbd>←</kbd>/<kbd>→</kbd> · ' +
+        '앞 파기: <kbd>Space</kbd> · 수동 회전: <kbd>Q</kbd>/<kbd>E</kbd>';
+    }
+  }
+
+  /**
+   * 1층 1인칭 팩맨식 스마트 회전 요청:
+   * - 좌(+1)/우(-1)를 눌렀을 때 현재 칸 옆이 열려 있으면 즉시 90° 회전,
+   * - 교차로 바로 직전(옆은 벽이지만 앞 1칸 옆이 열림)이라면 0.48초 선입력 버퍼에 담아
+   *   벽에 막히지 않고 교차로에 닿는 순간 매끄럽게 90° 꺾어 진입합니다!
+   * - 뒤(2, ↓/S)를 누르면 즉시 180° 유턴해 정면을 보며 달려나갑니다!
+   */
+  _requestFpsTurn(deltaStep) {
+    if (deltaStep === 2) {
+      this.pendingFpsTurn = null;
+      this.rotateFpsByStep(2);
+      return;
+    }
+
+    const gx = Math.round(this.player.x);
+    const gz = Math.round(this.player.z);
+    const curMod = ((this.fpsStep % 4) + 4) % 4;
+    const targetMod = ((curMod + deltaStep) % 4 + 4) % 4;
+    const curDir = FPS_DIRS[curMod];
+    const targetDir = FPS_DIRS[targetMod];
+
+    const targetOpenNow = !this._isSolidForMovement(gx + targetDir.dx, 1, gz + targetDir.dz);
+    if (targetOpenNow) {
+      this.pendingFpsTurn = null;
+      this.rotateFpsByStep(deltaStep);
+      return;
+    }
+
+    // 바로 앞 칸이 열려 있고 그 칸에서 목표 방향이 열려 있으면 코너 선입력 예약!
+    const fx = gx + curDir.dx;
+    const fz = gz + curDir.dz;
+    const frontOpen = !this._isSolidForMovement(fx, 1, fz);
+    const targetOpenAhead = frontOpen && !this._isSolidForMovement(fx + targetDir.dx, 1, fz + targetDir.dz);
+    if (targetOpenAhead) {
+      this.pendingFpsTurn = { delta: deltaStep, timer: 0.48 };
+      return;
+    }
+
+    // 일반 막힌 구간에서는 즉시 방향 전환
+    this.pendingFpsTurn = null;
+    this.rotateFpsByStep(deltaStep);
+  }
+
+  /** 1층 1인칭에서 좌(+1)/우(-1) 90° 부드러운 시선 회전 */
+  rotateFpsByStep(deltaStep) {
+    this.fpsStep += deltaStep;
+    this.targetFpsYaw = this.fpsStep * (Math.PI / 2);
+    const mod = ((this.fpsStep % 4) + 4) % 4;
+    this.player.facing = FPS_DIRS[mod];
+    window.GameAudio?.playClick?.();
+    this._updateDigPreview();
+    this._syncHUD();
+  }
+
+  /** 현재 player.facing에서 1인칭 fpsStep/targetFpsYaw 동기화 */
+  _syncFpsYawFromFacing() {
+    const idx = FPS_DIRS.findIndex((d) => d.key === this.player.facing.key);
+    const targetMod = idx >= 0 ? idx : 2;
+    const curMod = ((this.fpsStep % 4) + 4) % 4;
+    let diff = ((targetMod - curMod) % 4 + 4) % 4;
+    if (diff === 3) diff = -1;
+    this.fpsStep += diff;
+    this.targetFpsYaw = this.fpsStep * (Math.PI / 2);
+    this.currentFpsYaw = this.targetFpsYaw;
+  }
+
+  /** 1층 → 2층 상승 시, 1층 정면 시선의 등 뒤에서 바라보는 가장 가까운 90° 오빗 각도로 정렬 */
+  _syncThirdPersonYawFromFacing() {
+    // facing이 (-dx, -dz) 방향이 카메라 위치 쪽이 되도록 가장 가까운 yawStep 선택
+    const backX = -this.player.facing.dx;
+    const backZ = -this.player.facing.dz;
+    let bestStep = this.yawStep;
+    let bestDot = -Infinity;
+    for (let step = 0; step < 4; step += 1) {
+      const v = YAW_STEP_VECTORS[step];
+      const d = backX * v.x + backZ * v.z;
+      if (d > bestDot) {
+        bestDot = d;
+        bestStep = step;
+      }
+    }
+    this._snapTargetYawToStep(bestStep);
+    this.currentYaw = this.targetYaw;
+  }
+
+  /**
+   * 상시 표시 북쪽 고정 대형 팩맨 미로 레이더 (228×228, 색·모양 고대비 구분)
+   * - 나(플레이어): 굵은 흰 테두리 시안 화살표 + 시야 부채꼴 (1층 파워 모드 시 빨간색 확대!)
+   * - 가드(적): 흰 눈 2개가 달린 팩맨 유령 모양 (평소 강렬한 주황/적색, 1층 파워 모드 시 파란 취약 유령!)
+   * - 사다리: 밝은 초록색 사다리 가로줄 아이콘
+   * - 금괴: 반짝이는 황금 다이아몬드(◆)
+   */
+  _drawMazeRadar() {
+    if (!this.radarCtx || !this.levelData) return;
+    const ctx = this.radarCtx;
+    const w = this.radarCanvas.width;
+    const h = this.radarCanvas.height;
+    const { width, depth, grid } = this.levelData;
+    const cellW = w / width;
+    const cellH = h / depth;
+    const fp = this._getCurrentFloorProfile();
+    const activeY = fp ? fp.activeY : 1;
+    const isPower = this.powerTimer > 0 && activeY === 1;
+    const powerFlash = isPower && this.powerTimer <= POWER_WARN_TIME && Math.floor(this.powerTimer * 10) % 2 === 0;
+
+    if (this.radarTitleEl) {
+      this.radarTitleEl.textContent = isPower
+        ? `🔥 POWER · ${fp ? `${fp.floorNumber}F` : '1F'} 팩맨 맵`
+        : `${fp ? `${fp.floorNumber}F` : '1F'} 팩맨 미로 레이더 (북↑)`;
+    }
+
+    // 1) 차분한 어두운 배경 (나·가드·금괴 아이콘이 팍 튀도록 높은 명도 대비 확보)
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = isPower ? '#18060e' : '#050d1e';
+    ctx.fillRect(0, 0, w, h);
+
+    // 2) 북쪽 고정 미로 / 현재 층 지형 그리기
+    for (let z = 0; z < depth; z += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const rx = x * cellW;
+        const rz = z * cellH;
+        const t1 = grid[1][z][x];
+
+        if (activeY === 1) {
+          if (t1 === TILE3D.SOLID) {
+            ctx.fillStyle = '#273549';
+            ctx.fillRect(rx + 0.5, rz + 0.5, cellW - 1, cellH - 1);
+          } else if (t1 === TILE3D.BRICK && !this._isDugHole(x, 1, z)) {
+            ctx.fillStyle = isPower ? 'rgba(190, 24, 93, 0.36)' : 'rgba(30, 64, 124, 0.72)';
+            ctx.fillRect(rx + 0.6, rz + 0.6, cellW - 1.2, cellH - 1.2);
+            ctx.strokeStyle = isPower ? 'rgba(251, 113, 133, 0.45)' : 'rgba(56, 189, 248, 0.32)';
+            ctx.lineWidth = 0.8;
+            ctx.strokeRect(rx + 0.8, rz + 0.8, cellW - 1.6, cellH - 1.6);
+          } else if (t1 === TILE3D.LADDER) {
+            // 사다리: 초록 테두리 + 가로 발판 3줄 아이콘
+            ctx.fillStyle = 'rgba(34, 197, 94, 0.28)';
+            ctx.fillRect(rx + 1, rz + 1, cellW - 2, cellH - 2);
+            ctx.fillStyle = '#4ade80';
+            ctx.fillRect(rx + 2, rz + 2, 1.6, cellH - 4);
+            ctx.fillRect(rx + cellW - 3.6, rz + 2, 1.6, cellH - 4);
+            for (const f of [0.28, 0.52, 0.74]) {
+              ctx.fillRect(rx + 2, rz + cellH * f, cellW - 4, 1.5);
+            }
+          }
+        } else {
+          // 2층 이상: 1층 윤곽은 연하게, 현재 층 발판·벽·사다리·로프는 선명하게
+          if (t1 === TILE3D.SOLID || t1 === TILE3D.BRICK) {
+            ctx.fillStyle = 'rgba(51, 65, 85, 0.22)';
+            ctx.fillRect(rx + 0.5, rz + 0.5, cellW - 1, cellH - 1);
+          }
+          const floorBelow = grid[activeY - 1]?.[z]?.[x];
+          if (floorBelow === TILE3D.BRICK && !this._isDugHole(x, activeY - 1, z)) {
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+            ctx.fillRect(rx + 0.6, rz + 0.6, cellW - 1.2, cellH - 1.2);
+          }
+          const tCur = grid[activeY]?.[z]?.[x];
+          if (tCur === TILE3D.BRICK) {
+            ctx.fillStyle = '#3b82f6';
+            ctx.fillRect(rx + 0.8, rz + 0.8, cellW - 1.6, cellH - 1.6);
+          } else if (tCur === TILE3D.LADDER || tCur === TILE3D.ESCAPE_LADDER) {
+            const isEsc = tCur === TILE3D.ESCAPE_LADDER;
+            ctx.fillStyle = isEsc ? '#fde047' : '#4ade80';
+            ctx.fillRect(rx + 2, rz + 2, 1.8, cellH - 4);
+            ctx.fillRect(rx + cellW - 3.8, rz + 2, 1.8, cellH - 4);
+            for (const f of [0.3, 0.55, 0.78]) {
+              ctx.fillRect(rx + 2, rz + cellH * f, cellW - 4, 1.6);
+            }
+          } else if (tCur === TILE3D.ROPE_X || tCur === TILE3D.ROPE_Z || tCur === TILE3D.ROPE_CROSS) {
+            ctx.fillStyle = '#f472b6';
+            if (tCur === TILE3D.ROPE_X || tCur === TILE3D.ROPE_CROSS) {
+              ctx.fillRect(rx, rz + cellH * 0.44, cellW, 2.2);
+            }
+            if (tCur === TILE3D.ROPE_Z || tCur === TILE3D.ROPE_CROSS) {
+              ctx.fillRect(rx + cellW * 0.44, rz, 2.2, cellH);
+            }
+          }
+        }
+      }
+    }
+
+    // 3) 현재 층 미획득 금괴 — 반짝이는 황금 다이아몬드(◆)
+    for (const g of this.goldItems) {
+      if (g.collected || g.y !== activeY) continue;
+      const gx = (g.x + 0.5) * cellW;
+      const gz = (g.z + 0.5) * cellH;
+      const r = cellW * 0.34;
+      ctx.save();
+      ctx.translate(gx, gz);
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = '#fef9c3';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(0, -r);
+      ctx.lineTo(r, 0);
+      ctx.lineTo(0, r);
+      ctx.lineTo(-r, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3B) 현재 층에 발견된 히든 워프 박스 — 보라 사각형 + 흰색 '?'
+    for (const hb of this.hiddenBoxes) {
+      if (!hb.revealed || hb.consumed || hb.y + 1 !== activeY) continue;
+      const hx = (hb.x + 0.5) * cellW;
+      const hz = (hb.z + 0.5) * cellH;
+      const s = cellW * 0.72;
+      ctx.save();
+      ctx.fillStyle = hb.gameType === 'GALAGA' ? '#db2777' : '#9333ea';
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.4;
+      ctx.fillRect(hx - s / 2, hz - s / 2, s, s);
+      ctx.strokeRect(hx - s / 2, hz - s / 2, s, s);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('?', hx, hz + 0.5);
+      ctx.restore();
+    }
+
+    // 4) 현재 층 가드 — 눈 2개가 달린 팩맨 유령 아이콘! (플레이어 화살표와 100% 모양·색 구분)
+    for (const gr of this.guardRecords) {
+      if (gr.eaten || Math.round(gr.y) !== activeY) continue;
+      const gx = (gr.x + 0.5) * cellW;
+      const gz = (gr.z + 0.5) * cellH;
+      const r = cellW * 0.46;
+
+      ctx.save();
+      ctx.translate(gx, gz);
+      // 평소: 선명한 주황/마젠타 유령 + 노란 테두리, 1층 파워 모드: 파란 취약 유령(종료 직전 흰색 점멸)
+      ctx.fillStyle = isPower ? (powerFlash ? '#ffffff' : '#2563eb') : '#ff2e63';
+      ctx.strokeStyle = isPower ? '#bfdbfe' : '#fde047';
+      ctx.lineWidth = 1.5;
+
+      // 팩맨 유령 실루엣 (둥근 머리 + 물결 밑단)
+      ctx.beginPath();
+      ctx.arc(0, -r * 0.12, r * 0.86, Math.PI, 0, false);
+      ctx.lineTo(r * 0.86, r * 0.72);
+      ctx.lineTo(r * 0.42, r * 0.46);
+      ctx.lineTo(0, r * 0.72);
+      ctx.lineTo(-r * 0.42, r * 0.46);
+      ctx.lineTo(-r * 0.86, r * 0.72);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // 선명한 흰 눈동자 2개
+      ctx.fillStyle = isPower && powerFlash ? '#1d4ed8' : '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-r * 0.3, -r * 0.16, r * 0.22, 0, Math.PI * 2);
+      ctx.arc(r * 0.3, -r * 0.16, r * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 5) 나(플레이어) — 외곽 링 + 시야 부채꼴 + 굵은 흰 테두리 대형 화살표!
+    const px = (this.player.x + 0.5) * cellW;
+    const pz = (this.player.z + 0.5) * cellH;
+    const yaw = this.isFirstPerson ? this.currentFpsYaw : Math.atan2(this.player.facing.dx, this.player.facing.dz);
+    const dirX = Math.sin(yaw);
+    const dirZ = Math.cos(yaw);
+    const scale = isPower ? 1.24 : 1.08;
+
+    // 1층 시야 부채꼴 (지금 3D 화면으로 바라보는 방향을 레이더에 명확히 표시!)
+    if (this.isFirstPerson && this.mode === 'PLAYING') {
+      const viewAngle = Math.atan2(dirZ, dirX);
+      ctx.save();
+      ctx.translate(px, pz);
+      ctx.fillStyle = isPower ? 'rgba(255, 34, 68, 0.32)' : 'rgba(0, 240, 255, 0.26)';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, cellW * 2.5, viewAngle - 0.48, viewAngle + 0.48);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 플레이어 외곽 발광 링
+    ctx.save();
+    ctx.translate(px, pz);
+    ctx.strokeStyle = isPower ? '#ff2244' : '#00f0ff';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, cellW * 0.58 * scale, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 굵은 흰 테두리 대형 화살표(▲)
+    ctx.fillStyle = isPower ? '#ff1e42' : '#00f0ff';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(dirX * cellW * 0.62 * scale, dirZ * cellH * 0.62 * scale);
+    ctx.lineTo(
+      (-dirZ * cellW * 0.42 - dirX * cellW * 0.34) * scale,
+      (dirX * cellH * 0.42 - dirZ * cellH * 0.34) * scale
+    );
+    ctx.lineTo(-dirX * cellW * 0.14 * scale, -dirZ * cellH * 0.14 * scale);
+    ctx.lineTo(
+      (dirZ * cellW * 0.42 - dirX * cellW * 0.34) * scale,
+      (-dirX * cellH * 0.42 - dirZ * cellH * 0.34) * scale
+    );
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** 현재 targetYaw에서 가장 가까운 회전 경로로 지정 yawStep(0~3)에 스냅 */
+  _snapTargetYawToStep(targetStep) {
+    const currentStepContinuous = Math.round((this.targetYaw - Math.PI / 4) / (Math.PI / 2));
+    const currentMod = ((currentStepContinuous % 4) + 4) % 4;
+    let diff = ((targetStep - currentMod) % 4 + 4) % 4;
+    if (diff === 3) diff = -1;
+    this.targetYaw = Math.PI / 4 + (currentStepContinuous + diff) * (Math.PI / 2);
+    this.yawStep = targetStep;
+  }
+
+  /** 플레이어 현재 위치가 가장 정면에서 가림 없이 보이는 최적 yawStep(0~3) 계산 */
+  _getBestYawStepForPlayer() {
+    if (!this.levelData) return 0;
+    const rx = this.player.x - (this.levelData.width - 1) / 2;
+    const rz = this.player.z - (this.levelData.depth - 1) / 2;
+
+    let bestStep = this.yawStep;
+    let bestScore = -Infinity;
+    for (let step = 0; step < 4; step += 1) {
+      const vec = YAW_STEP_VECTORS[step];
+      const score = rx * vec.x + rz * vec.z;
+      if (score > bestScore) {
+        bestScore = score;
+        bestStep = step;
+      }
+    }
+    return bestStep;
+  }
+
+  /**
+   * 스마트 자동 오빗 카메라:
+   * 플레이어가 큐브 뒤쪽이나 벽돌에 가려지는 안 보이는 면으로 이동하면
+   * 가장 잘 보이는 90° 각도로 부드럽게 자동 회전해 시야를 확보합니다.
+   */
+  _updateAutoOrbit(dt) {
+    if (this.autoOrbitCooldown > 0) {
+      this.autoOrbitCooldown = Math.max(0, this.autoOrbitCooldown - dt);
+    }
+    if (
+      !this.autoOrbitEnabled ||
+      this.isFirstPerson ||
+      this.mode !== 'PLAYING' ||
+      this.dragState.active ||
+      !this.levelData
+    ) {
+      this.autoOrbitHoldTime = 0;
+      return;
+    }
+
+    const rx = this.player.x - (this.levelData.width - 1) / 2;
+    const rz = this.player.z - (this.levelData.depth - 1) / 2;
+    const distFromCenter = Math.hypot(rx, rz);
+
+    // 큐브 정중앙 부근에서는 카메라 흔들림 방지를 위해 자동 회전 보류
+    if (distFromCenter < 1.35) {
+      this.autoOrbitHoldTime = 0;
+      return;
+    }
+
+    const curVec = YAW_STEP_VECTORS[this.yawStep];
+    const curScore = rx * curVec.x + rz * curVec.z;
+    const bestStep = this._getBestYawStepForPlayer();
+    const bestVec = YAW_STEP_VECTORS[bestStep];
+    const bestScore = rx * bestVec.x + rz * bestVec.z;
+
+    // 1) 큐브 반대쪽/안 보이는 면으로 충분히 넘어갔거나
+    // 2) 앞쪽 벽돌에 2칸 이상 가려져 시야가 답답한 경우 자동 회전 대상
+    const movedToHiddenSide = bestStep !== this.yawStep && bestScore - curScore >= 2.15 && curScore < 0.75;
+    const heavilyOccluded = bestStep !== this.yawStep && this.lastFadedCount >= 2 && bestScore > curScore + 0.85;
+
+    if (movedToHiddenSide || heavilyOccluded) {
+      this.autoOrbitHoldTime += dt;
+      if (this.autoOrbitHoldTime >= 0.28 && this.autoOrbitCooldown <= 0) {
+        let diff = ((bestStep - this.yawStep) % 4 + 4) % 4;
+        if (diff === 3) diff = -1;
+        else if (diff === 2) diff = 1; // 180° 반대일 때는 부드럽게 90°씩 순차 회전
+        this.rotateCameraByStep(diff, { isAuto: true });
+        this.autoOrbitHoldTime = 0;
+        this.autoOrbitCooldown = 1.05;
+      }
+    } else {
+      this.autoOrbitHoldTime = 0;
+    }
+  }
+
+  rotateCameraByStep(deltaStep, options = {}) {
+    if (this.mode === 'PREVIEW' && !options.isAuto) {
+      this.previewManualControl = true;
+    }
+    this.yawStep = ((this.yawStep + deltaStep) % 4 + 4) % 4;
+    this.targetYaw += deltaStep * (Math.PI / 2);
+    if (!options.isAuto) {
+      // 사용자가 수동으로 회전한 직후에는 잠시 자동 회전을 유예
+      this.autoOrbitCooldown = 2.0;
+      window.GameAudio?.playClick?.();
+    }
+    this._syncHUD();
+  }
+
+  toggleAutoOrbit() {
+    this.autoOrbitEnabled = !this.autoOrbitEnabled;
+    this.autoOrbitHoldTime = 0;
+    this._syncHUD();
+    this.showBanner(
+      this.autoOrbitEnabled
+        ? '스마트 자동 회전 ON — 안 보이는 면으로 이동 시 자동으로 시점을 돌립니다'
+        : '스마트 자동 회전 OFF — Q/E 또는 드래그로 수동 회전합니다'
+    );
+  }
+
+  toggleCameraAngle() {
+    if (this.mode === 'PREVIEW') {
+      this.previewManualControl = true;
+      this.highAngleOverride = !this.highAngleOverride;
+      this.targetPitch = THREE.MathUtils.degToRad(this.highAngleOverride ? 60 : 36);
+      window.GameAudio?.playCameraSwitch?.();
+      this._syncHUD();
+      this.showBanner(this.highAngleOverride ? '정찰 시점: 60° 전체 탑뷰' : '정찰 시점: 36° 입체 조망');
+      return;
+    }
+
+    if (this.isFirstPerson) {
+      this.showBanner('1층은 0° 완전 1인칭 미로 모드입니다! 사다리를 타고 2층으로 올라가면 각도가 자동 전환됩니다.');
+      return;
+    }
+
+    const fp = this._getCurrentFloorProfile();
+    this.highAngleOverride = !this.highAngleOverride;
+    const nextDeg = this.highAngleOverride ? 60 : fp ? fp.pitchDeg : 35;
+    this.targetPitch = THREE.MathUtils.degToRad(nextDeg);
+    window.GameAudio?.playCameraSwitch?.();
+    this._syncHUD();
+    this.showBanner(
+      this.highAngleOverride
+        ? '임시 시점: 60° 전체 탑뷰'
+        : `층별 자동 각도 복귀 (${fp ? fp.label : `${nextDeg}°`})`
+    );
+  }
+
+  toggleAutoCutaway() {
+    this.autoCutawayEnabled = !this.autoCutawayEnabled;
+    if (!this.autoCutawayEnabled) {
+      for (const rec of this.brickRecords) {
+        if (rec.isFaded && !rec.isDug) {
+          rec.mesh.material = rec.opaqueMat;
+          rec.cap.visible = true;
+          rec.outline.material = this.mat.brickEdge;
+          rec.isFaded = false;
+        }
+      }
+      this.lastFadedCount = 0;
+    }
+    this._syncHUD();
+    this.showBanner(
+      this.autoCutawayEnabled
+        ? '자동 투시(Auto-Cutaway) ON — 앞 벽돌을 자동으로 투명화합니다'
+        : '자동 투시(Auto-Cutaway) OFF — 원본 불투명 블록 표시'
+    );
+  }
+
+  cycleThemePreview() {
+    const nextIdx =
+      this.themeOverrideIndex === null
+        ? (this.activeTheme.index + 1) % CHAPTER_THEMES_3D.length
+        : (this.themeOverrideIndex + 1) % CHAPTER_THEMES_3D.length;
+    this.themeOverrideIndex = nextIdx;
+    this.loadStage(this.currentStageNum);
+    this.showBanner(`컬러 테마 미리보기: ${this.activeTheme.name} (${this.activeTheme.shortName})`);
+  }
+
+  /**
+   * 카메라 기준 상대 방향(up/down/left/right)을 3D 월드 격자 방향 (dx, dz)로 변환
+   * - 현재 90° 오빗 회전 단계(yawStep: 0~3)의 1:1 직교 매핑 테이블을 사용해
+   *   45° 대각선 시점에서도 W/A/S/D 4방향이 절대 겹치지 않고 정확히 작동합니다.
+   */
+  _screenDirToWorldDir(screenDir) {
+    const stepTable = CAMERA_DIR_TABLE[this.yawStep] || CAMERA_DIR_TABLE[0];
+    return stepTable[screenDir] || CARDINAL_DIRS[0];
+  }
+
+  /**
+   * Auto-Cutaway: 카메라와 플레이어 사이를 가로막는 벽돌 자동 반투명화
+   */
+  _updateAutoCutaway() {
+    if (!this.playerRig) return;
+
+    const camPos = this.camera.position;
+    const pPos = this.playerRig.root.position;
+    this._tmpCamToPlayer.subVectors(pPos, camPos);
+    const distToPlayer = this._tmpCamToPlayer.length();
+    if (distToPlayer < 0.5) return;
+    const dir = this._tmpCamToPlayer.divideScalar(distToPlayer);
+
+    let occludedCount = 0;
+    for (const rec of this.brickRecords) {
+      if (rec.isDug) continue;
+      this._tmpCamToBrick.subVectors(rec.worldPos, camPos);
+      const proj = this._tmpCamToBrick.dot(dir);
+
+      let shouldFade = false;
+      if (proj > 0.5 && proj < distToPlayer - 0.55 && rec.y >= Math.floor(this.player.y)) {
+        this._tmpClosest.copy(camPos).addScaledVector(dir, proj);
+        const perpDist = this._tmpClosest.distanceTo(rec.worldPos);
+        if (perpDist < 1.32) {
+          shouldFade = true;
+          occludedCount += 1;
+        }
+      }
+
+      if (this.autoCutawayEnabled && shouldFade !== rec.isFaded) {
+        rec.isFaded = shouldFade;
+        rec.mesh.material = shouldFade ? this.mat.brickFade : rec.opaqueMat;
+        rec.cap.visible = !shouldFade;
+        rec.outline.material = shouldFade ? this.mat.brickEdgeFade : this.mat.brickEdge;
+      }
+    }
+    this.lastFadedCount = occludedCount;
+  }
+
+  /* ==========================================================================
+   * 8. 관절형 3D 캐릭터 애니메이션 & VFX 업데이트
+   * ========================================================================== */
+
+  _updatePlayerVisuals() {
+    if (!this.playerRig) return;
+    const p = this.player;
+    const worldPos = this._gridToWorld(p.x, p.y, p.z);
+    this.playerRig.root.position.copy(worldPos);
+    this.playerRig.root.rotation.y = Math.atan2(p.facing.dx, p.facing.dz);
+
+    const { leftArm, rightArm, leftLeg, rightLeg, torso } = this.playerRig.parts;
+    // 기본 자세 리셋
+    leftArm.rotation.set(0, 0, 0);
+    rightArm.rotation.set(0, 0, 0);
+    leftLeg.rotation.set(0, 0, 0);
+    rightLeg.rotation.set(0, 0, 0);
+    torso.position.y = 0.02;
+
+    if (p.state === 'WALK') {
+      const swing = Math.sin(p.animTime) * 0.72;
+      leftArm.rotation.x = swing;
+      rightArm.rotation.x = -swing;
+      leftLeg.rotation.x = -swing;
+      rightLeg.rotation.x = swing;
+      torso.position.y = 0.02 + Math.abs(Math.sin(p.animTime)) * 0.04;
+    } else if (p.state === 'CLIMB') {
+      const swing = Math.sin(p.animTime) * 0.65;
+      leftArm.rotation.x = -2.2 + swing;
+      rightArm.rotation.x = -2.2 - swing;
+      leftLeg.rotation.x = -swing * 0.6;
+      rightLeg.rotation.x = swing * 0.6;
+    } else if (p.state === 'ROPE') {
+      const sway = Math.sin(p.animTime) * 0.35;
+      leftArm.rotation.x = -2.85;
+      rightArm.rotation.x = -2.85;
+      leftLeg.rotation.z = 0.14 + sway * 0.25;
+      rightLeg.rotation.z = -0.14 - sway * 0.25;
+    } else if (p.state === 'FALL') {
+      leftArm.rotation.z = 0.75;
+      rightArm.rotation.z = -0.75;
+      leftLeg.rotation.x = 0.25;
+      rightLeg.rotation.x = -0.25;
+    } else if (p.state === 'DIG') {
+      leftArm.rotation.x = -1.15;
+      rightArm.rotation.x = -1.15;
+    }
+
+    if (this.playerDropRing) {
+      this._placeDropRing(this.playerDropRing, p.x, p.y, p.z);
+    }
+    this._updateDigPreview();
+  }
+
+  _updateEffects(dt) {
+    // 레이저 빔 감쇠
+    for (let i = this.activeLasers.length - 1; i >= 0; i -= 1) {
+      const l = this.activeLasers[i];
+      l.life -= dt;
+      if (l.life <= 0) {
+        this.worldGroup.remove(l.mesh);
+        l.mesh.material.dispose();
+        this.activeLasers.splice(i, 1);
+      } else {
+        const ratio = l.life / l.maxLife;
+        l.mesh.material.opacity = ratio * 0.92;
+        l.mesh.scale.x = 0.6 + ratio * 0.6;
+        l.mesh.scale.z = 0.6 + ratio * 0.6;
+      }
+    }
+
+    // 3D 파티클 이동·중력·소멸
+    for (let i = this.particles.length - 1; i >= 0; i -= 1) {
+      const pt = this.particles[i];
+      pt.life -= dt;
+      if (pt.life <= 0) {
+        this.worldGroup.remove(pt.mesh);
+        this.particles.splice(i, 1);
+      } else {
+        pt.vy -= 9.5 * dt;
+        pt.mesh.position.x += pt.vx * dt;
+        pt.mesh.position.y += pt.vy * dt;
+        pt.mesh.position.z += pt.vz * dt;
+        pt.mesh.rotation.x += dt * 7;
+        pt.mesh.rotation.y += dt * 5;
+        pt.mesh.scale.setScalar(Math.max(0.05, pt.life / pt.maxLife));
+      }
+    }
+  }
+
+  /* ==========================================================================
+   * 9. HUD, 오버레이, 모달, 키보드 + 드래그 + 모바일 듀얼 터치 패드 바인딩
+   * ========================================================================== */
+
+  _bindUI() {
+    installDialogLightDismissFallback();
+
+    const unlockAudio = () => window.GameAudio?.unlock?.();
+    document.addEventListener('pointerdown', unlockAudio, { once: true });
+    document.addEventListener('keydown', unlockAudio, { once: true });
+
+    document.getElementById('rotate-left-btn').addEventListener('click', () => this.rotateCameraByStep(-1));
+    document.getElementById('rotate-right-btn').addEventListener('click', () => this.rotateCameraByStep(1));
+    document.getElementById('auto-orbit-btn')?.addEventListener('click', () => this.toggleAutoOrbit());
+    document.getElementById('angle-toggle-btn').addEventListener('click', () => this.toggleCameraAngle());
+    document.getElementById('cutaway-toggle-btn').addEventListener('click', () => this.toggleAutoCutaway());
+    document.getElementById('theme-cycle-btn').addEventListener('click', () => this.cycleThemePreview());
+    document.getElementById('stage-select-btn').addEventListener('click', () => this.stageDialog.showModal());
+    document.getElementById('arcade-preview-btn')?.addEventListener('click', () => this.stageDialog.showModal());
+    document.getElementById('help-btn').addEventListener('click', () => this.helpDialog.showModal());
+
+    // 레트로 미니게임 바로 미리보기 버튼 (인베이더 / 갤럭시 / 테트리스)
+    document.querySelectorAll('[data-preview-mini]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const gameType = btn.dataset.previewMini;
+        if (this.stageDialog.open) this.stageDialog.close();
+        this.launchMinigamePreview(gameType);
+      });
+    });
+
+    document.getElementById('preview-extend-btn')?.addEventListener('click', () => this.extendPreviewTime(5));
+    document.getElementById('preview-start-btn')?.addEventListener('click', () => this.startPlayingFromPreview());
+
+    document.getElementById('sound-toggle-btn')?.addEventListener('click', () => {
+      window.GameAudio?.toggleMute?.();
+      this._syncHUD();
+    });
+    document.getElementById('restart-btn')?.addEventListener('click', () => {
+      this.loadStage(this.currentStageNum);
+    });
+    document.getElementById('pause-btn')?.addEventListener('click', () => {
+      this.togglePause();
+    });
+
+    this.overlayPrimaryBtn?.addEventListener('click', () => {
+      this._overlayPrimaryAction?.();
+    });
+    this.overlaySecondaryBtn?.addEventListener('click', () => {
+      this._overlaySecondaryAction?.();
+    });
+
+    // 모바일 단발 액션 버튼 (회전, 시점, 투시, 좌/우/앞 땅 파기)
+    document.querySelectorAll('.mobile-controls [data-action]').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        window.GameAudio?.unlock?.();
+        const act = btn.dataset.action;
+        if (act === 'rot-left') this.rotateCameraByStep(-1);
+        else if (act === 'rot-right') this.rotateCameraByStep(1);
+        else if (act === 'angle') this.toggleCameraAngle();
+        else if (act === 'cutaway') this.toggleAutoCutaway();
+        else if (act === 'dig-left') {
+          if (this.mode === 'PREVIEW') this.startPlayingFromPreview();
+          this.digQueuedMode = 'left';
+        } else if (act === 'dig-right') {
+          if (this.mode === 'PREVIEW') this.startPlayingFromPreview();
+          this.digQueuedMode = 'right';
+        } else if (act === 'dig') {
+          if (this.mode === 'PREVIEW') this.startPlayingFromPreview();
+          this.digQueuedMode = 'front';
+        }
+      });
+    });
+
+    // 모바일 연속 입력 패드 (1층: 어느 방향이든 회전+전진 / 2층+: 4방향 이동 + 사다리)
+    document.querySelectorAll('.mobile-controls [data-hold]').forEach((btn) => {
+      const holdKey = btn.dataset.hold;
+      const setPressed = (pressed) => {
+        if (holdKey in this.touchKeys) {
+          if (pressed && this.mode === 'PREVIEW') {
+            this.startPlayingFromPreview();
+          }
+          if (pressed && this.isFirstPerson) {
+            if (holdKey === 'left') {
+              this.rotateFpsByStep(1);
+              btn.classList.add('is-pressed');
+              return;
+            }
+            if (holdKey === 'right') {
+              this.rotateFpsByStep(-1);
+              btn.classList.add('is-pressed');
+              return;
+            }
+          }
+          this.touchKeys[holdKey] = pressed;
+          btn.classList.toggle('is-pressed', pressed);
+        }
+      };
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        window.GameAudio?.unlock?.();
+        btn.setPointerCapture?.(e.pointerId);
+        setPressed(true);
+      });
+      btn.addEventListener('pointerup', () => setPressed(false));
+      btn.addEventListener('pointercancel', () => setPressed(false));
+      btn.addEventListener('lostpointercapture', () => setPressed(false));
+    });
+  }
+
+  _renderStageModalList() {
+    const container = document.getElementById('stage-list');
+    if (!container) return;
+    container.innerHTML = '';
+
+    for (const st of PROTOTYPE_STAGES_3D) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `stage-option-btn${st.stageNumber === this.currentStageNum ? ' is-current' : ''}`;
+      const theme = getChapterTheme3DByIndex(st.themeIndex);
+      btn.innerHTML = `
+        <span class="stage-option-title">CUBE 0${st.stageNumber} · ${st.name}</span>
+        <span class="stage-option-meta">${st.width}×${st.height}×${st.depth} · ${theme.name}</span>
+      `;
+      btn.addEventListener('click', () => {
+        this.themeOverrideIndex = null;
+        this.loadStage(st.stageNumber);
+        this.stageDialog.close();
+      });
+      container.appendChild(btn);
+    }
+  }
+
+  _bindInput() {
+    // 1층(0° 1인칭): 어느 방향키(↑↓←→ / WASD)를 눌러도 해당 방향으로 회전하며 앞으로 전진!
+    // 2층+(15°/45°/60°): WASD 바닥 3D 표식 4방향 이동, ↑/↓ 사다리, ←/→ 좌·우 즉시 땅 파기
+    const mapHoldKey = (code) => {
+      if (code === 'KeyW') return 'up';
+      if (code === 'KeyS') return 'down';
+      if (code === 'KeyA') return 'left';
+      if (code === 'KeyD') return 'right';
+      if (code === 'ArrowUp') return 'climbUp';
+      if (code === 'ArrowDown') return 'climbDown';
+      return null;
+    };
+
+    const isFpsDirCode = (code) =>
+      code === 'ArrowUp' ||
+      code === 'ArrowDown' ||
+      code === 'ArrowLeft' ||
+      code === 'ArrowRight' ||
+      code === 'KeyW' ||
+      code === 'KeyS' ||
+      code === 'KeyA' ||
+      code === 'KeyD';
+
+    window.addEventListener('keydown', (e) => {
+      if (this.mode === 'MINIGAME' || this.stageDialog.open || this.helpDialog.open) return;
+      const code = e.code;
+
+      // 정찰(Preview) 중 아무 방향키를 누르면 즉시 1층 1인칭 미로 시작!
+      if (this.mode === 'PREVIEW' && isFpsDirCode(code)) {
+        e.preventDefault();
+        this.startPlayingFromPreview();
+      }
+
+      // [1층 완전 1인칭 울펜슈타인×팩맨 모드]:
+      // ↑/↓(W/S)만 전진·후진, ←/→(A/D)는 앞·뒤 이동 없이 제자리 좌·우 90° 회전만 수행!
+      if (this.mode === 'PLAYING' && this.isFirstPerson && isFpsDirCode(code)) {
+        e.preventDefault();
+        if (code === 'ArrowLeft' || code === 'KeyA') {
+          if (!e.repeat) this.rotateFpsByStep(1);
+        } else if (code === 'ArrowRight' || code === 'KeyD') {
+          if (!e.repeat) this.rotateFpsByStep(-1);
+        } else if (code === 'ArrowDown' || code === 'KeyS') {
+          this.fpsHeldKeys.add(code);
+        } else {
+          // ArrowUp / KeyW: 정면 전진 (+ 사다리 자동 등반)
+          this.fpsHeldKeys.add(code);
+        }
+        return;
+      }
+
+      const holdKey = mapHoldKey(code);
+      if (holdKey) {
+        e.preventDefault();
+        this.keys[holdKey] = true;
+        return;
+      }
+
+      // 2층 이상(3인칭): 화살표 ← / → → 왼쪽·오른쪽 방향 자동 전환 + 즉시 땅 파기!
+      if (code === 'ArrowLeft') {
+        e.preventDefault();
+        if (this.mode === 'PLAYING' && !this.isFirstPerson) {
+          this.digQueuedMode = 'left';
+        }
+        return;
+      }
+      if (code === 'ArrowRight') {
+        e.preventDefault();
+        if (this.mode === 'PLAYING' && !this.isFirstPerson) {
+          this.digQueuedMode = 'right';
+        }
+        return;
+      }
+
+      if (code === 'Space' || code === 'KeyZ' || code === 'Enter') {
+        e.preventDefault();
+        if (this.mode === 'PREVIEW') {
+          this.startPlayingFromPreview();
+        } else if (this.mode === 'PLAYING') {
+          this.digQueuedMode = 'front';
+        } else if (this.mode === 'CLEAR' || this.mode === 'DEAD' || this.mode === 'GAME_OVER') {
+          this._overlayPrimaryAction?.();
+        }
+        return;
+      }
+
+      if (code === 'KeyQ') {
+        e.preventDefault();
+        this.rotateCameraByStep(-1);
+      } else if (code === 'KeyE') {
+        e.preventDefault();
+        this.rotateCameraByStep(1);
+      } else if (code === 'KeyO') {
+        e.preventDefault();
+        this.toggleAutoOrbit();
+      } else if (code === 'KeyV') {
+        e.preventDefault();
+        this.toggleCameraAngle();
+      } else if (code === 'KeyC') {
+        e.preventDefault();
+        this.toggleAutoCutaway();
+      } else if (code === 'KeyP' || code === 'Escape') {
+        e.preventDefault();
+        this.togglePause();
+      } else if (code === 'KeyM') {
+        e.preventDefault();
+        window.GameAudio?.toggleMute?.();
+        this._syncHUD();
+      } else if (code === 'Backspace') {
+        e.preventDefault();
+        this.loadStage(this.currentStageNum);
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.fpsHeldKeys.delete(e.code);
+      const holdKey = mapHoldKey(e.code);
+      if (holdKey) {
+        this.keys[holdKey] = false;
+      }
+    });
+
+    // 창 포커스 이탈 시 키 고착 방지
+    window.addEventListener('blur', () => {
+      this.fpsHeldKeys.clear();
+      this.pendingFpsTurn = null;
+      Object.keys(this.keys).forEach((k) => {
+        this.keys[k] = false;
+        this.touchKeys[k] = false;
+      });
+      this.latchedScreenDir = null;
+      this.latchedWorldDir = null;
+    });
+
+    // 마우스 드래그 / 모바일 터치 스와이프 90° 오빗 회전
+    this.canvas.addEventListener('pointerdown', (e) => {
+      this.dragState.active = true;
+      this.dragState.pointerId = e.pointerId;
+      this.dragState.startX = e.clientX;
+      this.dragState.lastX = e.clientX;
+      this.dragState.accumulatedDx = 0;
+      if (this.mode === 'PREVIEW') {
+        this.previewManualControl = true;
+      }
+      this.canvas.classList.add('is-dragging');
+      this.canvas.setPointerCapture?.(e.pointerId);
+    });
+
+    this.canvas.addEventListener('pointermove', (e) => {
+      if (!this.dragState.active || e.pointerId !== this.dragState.pointerId) return;
+      const dx = e.clientX - this.dragState.lastX;
+      this.dragState.lastX = e.clientX;
+      this.dragState.accumulatedDx += dx;
+      this.targetYaw -= dx * 0.0045;
+    });
+
+    const endDrag = (e) => {
+      if (!this.dragState.active || e.pointerId !== this.dragState.pointerId) return;
+      this.dragState.active = false;
+      this.canvas.classList.remove('is-dragging');
+
+      const stepDelta = Math.round((this.targetYaw - Math.PI / 4) / (Math.PI / 2));
+      this.targetYaw = Math.PI / 4 + stepDelta * (Math.PI / 2);
+      this.yawStep = ((stepDelta % 4) + 4) % 4;
+      this.autoOrbitCooldown = 2.0;
+      this._syncHUD();
+    };
+
+    this.canvas.addEventListener('pointerup', endDrag);
+    this.canvas.addEventListener('pointercancel', endDrag);
+
+    // 마우스 휠 확대/축소
+    this.canvas.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        this.targetDistance = THREE.MathUtils.clamp(
+          this.targetDistance + e.deltaY * 0.012,
+          10.5,
+          26.0
+        );
+      },
+      { passive: false }
+    );
+  }
+
+  _syncHUD() {
+    if (!this.levelData) return;
+    document.getElementById('hud-stage-label').textContent =
+      `CUBE 0${this.levelData.stageNumber} · ${this.levelData.name}`;
+    document.getElementById('hud-gold').textContent = `${this.collectedGold} / ${this.totalGold}`;
+    const scoreEl = document.getElementById('hud-score');
+    if (scoreEl) scoreEl.textContent = String(this.score).padStart(6, '0');
+    const livesEl = document.getElementById('hud-lives');
+    if (livesEl) livesEl.textContent = `× ${this.lives}`;
+    const holesEl = document.getElementById('hud-holes');
+    if (holesEl) holesEl.textContent = String(this.dugHoles.size);
+    document.getElementById('hud-guards').textContent = `${this.guardRecords.filter((g) => !g.eaten).length}`;
+    const fp = this._getCurrentFloorProfile();
+    const activeDeg = this.mode === 'PREVIEW'
+      ? (this.highAngleOverride ? 60 : 36)
+      : (this.highAngleOverride ? 60 : fp ? fp.pitchDeg : 0);
+
+    document.getElementById('hud-compass').textContent =
+      this.mode === 'PREVIEW'
+        ? `정찰 · ${COMPASS_LABELS[this.yawStep]}`
+        : fp
+          ? `${fp.floorNumber}F · ${activeDeg}°`
+          : COMPASS_LABELS[this.yawStep];
+    document.getElementById('angle-mode-label').textContent = `${activeDeg}°`;
+
+    if (this.fpsCompassEl) {
+      this.fpsCompassEl.textContent = `1F 미로 · ${this.player.facing.compass || this.player.facing.label}`;
+    }
+
+    const autoOrbitBtn = document.getElementById('auto-orbit-btn');
+    if (autoOrbitBtn) {
+      autoOrbitBtn.classList.toggle('is-active', this.autoOrbitEnabled);
+      autoOrbitBtn.setAttribute('aria-pressed', String(this.autoOrbitEnabled));
+    }
+
+    const cutBtn = document.getElementById('cutaway-toggle-btn');
+    cutBtn.classList.toggle('is-active', this.autoCutawayEnabled);
+    cutBtn.setAttribute('aria-pressed', String(this.autoCutawayEnabled));
+    document.getElementById('cutaway-label').textContent = this.autoCutawayEnabled ? '투시 ON' : '투시 OFF';
+
+    const soundBtn = document.getElementById('sound-toggle-btn');
+    if (soundBtn) {
+      const isMuted = window.GameAudio?.isMuted?.() ?? false;
+      soundBtn.textContent = isMuted ? '🔇' : '🔊';
+      soundBtn.setAttribute('aria-pressed', String(!isMuted));
+    }
+
+    const pauseBtn = document.getElementById('pause-btn');
+    if (pauseBtn) {
+      pauseBtn.textContent = this.mode === 'PAUSED' ? '▶' : '⏸';
+    }
+
+    document.getElementById('info-dims').textContent =
+      `${this.levelData.width} × ${this.levelData.height} × ${this.levelData.depth}`;
+    document.getElementById('info-theme').textContent = this.activeTheme.name;
+    document.getElementById('info-facing').textContent = this.player.facing.label;
+    const stateEl = document.getElementById('info-state');
+    if (stateEl) stateEl.textContent = STATE_LABELS[this.player.state] || this.player.state;
+    const digEl = document.getElementById('info-dig-status');
+    if (digEl) {
+      digEl.textContent = this.currentDigTarget.valid ? '파기 가능 (Space)' : '불가';
+      digEl.style.color = this.currentDigTarget.valid ? '#fde047' : '#94a3b8';
+    }
+  }
+
+  showBanner(text) {
+    if (!this.statusBanner) return;
+    this.statusBanner.textContent = text;
+    this.statusBanner.classList.add('visible');
+    if (this.bannerTimer) clearTimeout(this.bannerTimer);
+    this.bannerTimer = setTimeout(() => {
+      this.statusBanner.classList.remove('visible');
+    }, 3600);
+  }
+
+  /**
+   * 10. 메인 60fps 렌더링 + 60Hz 고정 물리 루프
+   */
+  _animate() {
+    requestAnimationFrame(this._animate);
+    const dt = Math.min(this.clock.getDelta(), 0.05);
+    const elapsed = this.clock.elapsedTime;
+
+    // 지형 파악(Preview) 카운트다운 및 자동 360° 천천히 선회
+    if (this.mode === 'PREVIEW') {
+      this.previewTimer -= dt;
+      if (!this.previewManualControl && !this.dragState.active) {
+        this.targetYaw += dt * 0.55;
+      }
+      this._updatePreviewUI();
+      if (this.previewTimer <= 0) {
+        this.startPlayingFromPreview();
+      }
+    }
+
+    // 60Hz 고정 타임스텝 물리 업데이트
+    if (this.mode === 'PLAYING') {
+      this.accumulator += dt;
+      while (this.accumulator >= FIXED_DT) {
+        this._stepPhysics(FIXED_DT);
+        this.accumulator -= FIXED_DT;
+      }
+      // 안 보이는 면으로 이동 시 스마트 자동 오빗 카메라 회전
+      this._updateAutoOrbit(dt);
+    }
+
+    // 플레이어 메시·애니메이션·드롭 링·조준기·2층+ WASD 3D 배지 갱신
+    this._updatePlayerVisuals();
+    this._updateWasdGuides(elapsed);
+    this._updateEffects(dt);
+
+    // 통합 카메라 보간기: 1층 0° 완전 1인칭 ↔ 2층+ 15°/45°/60° 피라미드 3인칭 매끄러운 전환
+    const smooth = 1 - Math.exp(-9.5 * dt);
+    const camBlend = 1 - Math.exp(-8.5 * dt);
+
+    // 시야각(FOV) 부드럽게 보간 (1인칭 64° ↔ 3인칭 42°)
+    if (Math.abs(this.currentFov - this.targetFov) > 0.05) {
+      this.currentFov = THREE.MathUtils.lerp(this.currentFov, this.targetFov, smooth);
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    if (this.isFirstPerson && this.mode === 'PLAYING') {
+      // [1층 완전 1인칭 0° 울펜슈타인 카메라]
+      this.currentFpsYaw = THREE.MathUtils.lerp(this.currentFpsYaw, this.targetFpsYaw, 1 - Math.exp(-13 * dt));
+      const headBob =
+        this.player.state === 'WALK' ? Math.sin(this.player.animTime * 1.1) * 0.045 : 0;
+      const eyeWorld = this._gridToWorld(this.player.x, this.player.y + 0.3 + headBob, this.player.z);
+      const lookDirX = Math.sin(this.currentFpsYaw);
+      const lookDirZ = Math.cos(this.currentFpsYaw);
+
+      this._tmpDesiredCamPos.copy(eyeWorld);
+      this._tmpDesiredLook.set(eyeWorld.x + lookDirX * 6, eyeWorld.y - 0.05, eyeWorld.z + lookDirZ * 6);
+
+      if (this.playerTorchLight) {
+        this.playerTorchLight.position.set(eyeWorld.x + lookDirX * 0.4, eyeWorld.y + 0.1, eyeWorld.z + lookDirZ * 0.4);
+      }
+
+      // 1층 사다리 인접 힌트 표시
+      if (this.fpsLadderHintEl) {
+        const gx = Math.round(this.player.x);
+        const gz = Math.round(this.player.z);
+        const nearLadder =
+          this._isClimbableLadder(gx, 1, gz) ||
+          this._isClimbableLadder(gx + this.player.facing.dx, 1, gz + this.player.facing.dz);
+        this.fpsLadderHintEl.hidden = !nearLadder;
+      }
+    } else {
+      // [정찰(Preview) 또는 2층+ (15° / 45° / 60°) 피라미드 3인칭 카메라]
+      if (this.playerRig) {
+        const fp = this._getCurrentFloorProfile();
+        // 낮은 층(15°)일수록 플레이어를 바짝 추적해 정면 질주감 강화, 옥상(60°)일수록 전체 조망
+        const trackRatio = this.mode === 'PREVIEW' ? 0 : fp && fp.pitchDeg <= 20 ? 0.72 : fp && fp.pitchDeg <= 45 ? 0.46 : 0.25;
+        this._tmpTargetPos.copy(this.baseCameraTarget).lerp(this.playerRig.root.position, trackRatio);
+        this.cameraTarget.lerp(this._tmpTargetPos, 1 - Math.exp(-6.5 * dt));
+      }
+
+      this.currentYaw = THREE.MathUtils.lerp(this.currentYaw, this.targetYaw, smooth);
+      this.currentPitch = THREE.MathUtils.lerp(this.currentPitch, this.targetPitch, smooth);
+      this.currentDistance = THREE.MathUtils.lerp(this.currentDistance, this.targetDistance, smooth);
+
+      const horizR = Math.cos(this.currentPitch) * this.currentDistance;
+      this._tmpDesiredCamPos.set(
+        this.cameraTarget.x + Math.sin(this.currentYaw) * horizR,
+        this.cameraTarget.y + Math.sin(this.currentPitch) * this.currentDistance,
+        this.cameraTarget.z + Math.cos(this.currentYaw) * horizR
+      );
+      this._tmpDesiredLook.copy(this.cameraTarget);
+    }
+
+    if (!this.camBlendReady) {
+      this.smoothCamPos.copy(this._tmpDesiredCamPos);
+      this.smoothCamLook.copy(this._tmpDesiredLook);
+      this.camBlendReady = true;
+    } else {
+      this.smoothCamPos.lerp(this._tmpDesiredCamPos, camBlend);
+      this.smoothCamLook.lerp(this._tmpDesiredLook, camBlend);
+    }
+    this.camera.position.copy(this.smoothCamPos);
+    this.camera.lookAt(this.smoothCamLook);
+
+    // 1층 1인칭 미로 레이더 미니맵 갱신
+    this._drawMazeRadar();
+
+    // 3D 금괴 부유 및 회전 애니메이션
+    for (const g of this.goldItems) {
+      if (g.collected) continue;
+      g.gem.rotation.y = elapsed * 1.8 + g.phase;
+      g.group.position.y = g.baseY + Math.sin(elapsed * 2.6 + g.phase) * 0.08;
+      g.halo.rotation.z = -elapsed * 1.4;
+    }
+
+    // 2·3층 히든 박스 시크릿 힌트 링 맥동 & 발견된 '?' 박스 회전 애니메이션
+    for (const hb of this.hiddenBoxes) {
+      if (hb.consumed) continue;
+      if (!hb.revealed && hb.hintRing.visible) {
+        const p = 0.88 + Math.sin(elapsed * 3.8 + hb.phase) * 0.14;
+        hb.hintRing.scale.setScalar(p);
+        hb.hintRing.rotation.z = elapsed * 0.9;
+      } else if (hb.revealed && hb.boxGroup.visible) {
+        hb.cube.rotation.y = elapsed * 2.2 + hb.phase;
+        hb.cube.rotation.x = Math.sin(elapsed * 1.8 + hb.phase) * 0.2;
+        hb.boxGroup.position.y = hb.baseY + Math.sin(elapsed * 3.2 + hb.phase) * 0.1;
+        hb.halo.rotation.z = -elapsed * 2.0;
+      }
+    }
+
+    // 공간이동 워프 빛기둥 페이드아웃 갱신
+    for (let i = this.warpBeams.length - 1; i >= 0; i -= 1) {
+      const wb = this.warpBeams[i];
+      wb.life -= dt;
+      if (wb.life <= 0) {
+        this.worldGroup.remove(wb.mesh);
+        wb.mesh.material.dispose();
+        this.warpBeams.splice(i, 1);
+      } else {
+        const ratio = wb.life / wb.maxLife;
+        wb.mesh.material.opacity = ratio * 0.72;
+        wb.mesh.rotation.y += dt * 4.5;
+        wb.mesh.scale.set(1 + (1 - ratio) * 0.45, 1, 1 + (1 - ratio) * 0.45);
+      }
+    }
+
+    // 탈출 사다리 활성화 빛기둥 맥동
+    if (this.escapeActive) {
+      for (const entry of this.escapeEntries) {
+        if (entry.beam) {
+          entry.beam.rotation.y = elapsed * 1.6;
+          entry.beam.scale.x = 1 + Math.sin(elapsed * 4.5) * 0.08;
+          entry.beam.scale.z = 1 + Math.sin(elapsed * 4.5) * 0.08;
+        }
+      }
+    }
+
+    // 발밑 위치 링 맥동 (살아있는 가드 링만 맥동; 가드 위치는 _updateGuards에서 실시간 갱신)
+    const pulse = 1 + Math.sin(elapsed * 4.0) * 0.08;
+    if (this.playerDropRing) {
+      this.playerDropRing.scale.setScalar(pulse);
+    }
+    for (const gr of this.guardRecords) {
+      if (gr.eaten) continue;
+      gr.ring.scale.setScalar(1 + Math.sin(elapsed * 4.4 + gr.phase) * 0.08);
+    }
+
+    // 굴착 조준기 맥동
+    if (this.digPreviewGroup && this.digPreviewGroup.visible) {
+      this.digPreviewGroup.scale.setScalar(1 + Math.sin(elapsed * 6.0) * 0.025);
+    }
+
+    // Auto-Cutaway 전면 벽돌 시야 확보 업데이트 (1인칭 모드에서는 불필요하므로 해제)
+    if (this.isFirstPerson && this.mode === 'PLAYING') {
+      for (const rec of this.brickRecords) {
+        if (rec.isFaded && !rec.isDug) {
+          rec.isFaded = false;
+          rec.mesh.material = rec.opaqueMat;
+          rec.cap.visible = true;
+          rec.outline.material = this.mat.brickEdge;
+        }
+      }
+      this.lastFadedCount = 0;
+    } else {
+      this._updateAutoCutaway();
+    }
+
+    // 상태·조준 HUD 실시간 동기화 (가벼운 텍스트 갱신)
+    const stateEl = document.getElementById('info-state');
+    if (stateEl) stateEl.textContent = STATE_LABELS[this.player.state] || this.player.state;
+    const facingEl = document.getElementById('info-facing');
+    if (facingEl) facingEl.textContent = this.player.facing.label;
+    const digEl = document.getElementById('info-dig-status');
+    if (digEl) {
+      digEl.textContent = this.currentDigTarget.valid ? '파기 가능 (Space)' : '불가';
+      digEl.style.color = this.currentDigTarget.valid ? '#fde047' : '#94a3b8';
+    }
+    const holesEl = document.getElementById('hud-holes');
+    if (holesEl) holesEl.textContent = String(this.dugHoles.size);
+
+    this.renderer.render(this.scene, this.camera);
+  }
+}
+
+/** WebGL 안전 부트스트랩 */
+try {
+  new Cube3DWorldEngine();
+} catch (err) {
+  console.error('Cube 3D 초기화 오류:', err);
+  const overlay = document.getElementById('error-overlay');
+  const msg = document.getElementById('error-message');
+  if (overlay && msg) {
+    msg.textContent = `3D 렌더링 초기화 중 문제가 발생했습니다: ${err.message}`;
+    overlay.hidden = false;
+  }
+}

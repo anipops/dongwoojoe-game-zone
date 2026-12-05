@@ -38,27 +38,28 @@
     {
       "id": "lode-runner-cube-3d",
       "number": "02",
-      "title": "Lode Runner: Cube 3D",
-      "subtitle": "6면 입체 큐브를 탐험하는 풀 3D 에디션",
+      "title": "Mancity Classic Game Runner",
+      "subtitle": "울펜슈타인 3D · Pac-Man · 로드러너 · 인베이더 · 갤럭시 · 테트리스 융합 액션",
       "category": "full-3d",
-      "categoryLabel": "풀 3D",
-      "status": "coming-soon",
-      "badge": "COMING SOON · 2호 게임 예정",
-      "href": null,
+      "categoryLabel": "레트로 3D",
+      "status": "playable",
+      "badge": "PLAYABLE · RETRO 3D",
+      "href": "./games/lode-runner-cube-3d/index.html",
       "totalStages": 100,
       "accent": "#a855f7",
-      "tags": ["Full 3D", "큐브 중력 전환", "2호 게임 예정"],
-      "description": "하나의 평면을 넘어 거대한 3D 큐브의 6면을 회전하며 탐험하는 차세대 풀 3D 퍼즐 액션 프로젝트입니다. 1호 게임 완성 후 순차적으로 공개됩니다.",
+      "tags": ["울펜슈타인×Pac-Man", "3D 로드러너", "인베이더·갤럭시", "테트리스 관문"],
+      "description": "1층은 울펜슈타인 3D 게임과 Pac-Man이 결합된 1인칭 미로로 시작하고, 2층 이후에는 Lode Runner 스타일과 함께 벽돌 속에 숨겨진 히든 박스를 파 인베이더와 갤럭시 미니게임을 클리어하며 위층으로 공간이동할 수 있습니다. 모든 금괴를 모은 뒤 최종 사다리를 타고 올라가면 테트리스로 최종 관문을 통과하는 레트로 종합 3D 액션 게임입니다.",
       "controls": {
         "pc": [
-          "이동 및 큐브 모서리 전환: 방향키 / W A S D",
-          "큐브 시점 자유 회전: 마우스 드래그 또는 Q / E",
-          "땅 파기: Space / Z / X"
+          "1층 (울펜슈타인×Pac-Man): ↑/↓ (W/S) 전진·후진, ←/→ (A/D) 제자리 좌·우 90° 회전",
+          "2층 이상 (3D 로드러너): 바닥 W A S D 표식 이동, ↑/↓ 사다리·낙하, ←/→ 좌·우 파기, Space 앞 파기",
+          "히든 박스(인베이더·갤럭시) & 최상층 테트리스: ←/→ 이동, ↑ 회전/발사, Space 발사/즉시 착지",
+          "카메라 수동 회전: Q / E 또는 마우스 드래그 · 일시정지: P"
         ],
         "mobile": [
-          "좌측 조이스틱 패드: 3D 이동 및 모서리 넘기",
-          "화면 스와이프: 큐브 카메라 회전",
-          "우측 액션 버튼: 레이저 굴착"
+          "좌측 D-Pad: 1층 전진·후진·좌우 회전 / 2층+ 4방향 이동",
+          "우측 버튼: 사다리 오르기·내리기 및 좌·우·앞 땅 파기",
+          "미니게임 전용 터치 패드: 인베이더·갤럭시·테트리스 자동 전환"
         ]
       }
     }

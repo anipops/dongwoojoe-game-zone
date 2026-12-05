@@ -1,0 +1,1389 @@
+/**
+ * games/lode-runner-cube-3d/style.css
+ * ============================================================================
+ * Lode Runner: Cube 3D — 1단계 반응형 PC & 모바일 UI 스타일시트
+ * - Modern Web Guidance 적용: 네이티브 <dialog> scroll containment,
+ *   safe-area-inset 패딩, 터치 전용 44px 타겟 분리
+ * ============================================================================
+ */
+
+:root {
+  --bg-deep: #071022;
+  --panel-glass: rgba(11, 22, 46, 0.78);
+  --panel-border: rgba(148, 163, 184, 0.24);
+  --text-main: #f1f5f9;
+  --text-muted: #94a3b8;
+  --accent: #00f0ff;
+  --accent-soft: rgba(0, 240, 255, 0.18);
+  --gold: #fbbf24;
+  --danger: #fb7185;
+  --target-size: 32px;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-deep);
+  color: var(--text-main);
+  font-family: 'Pretendard', 'Noto Sans KR', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-wrap: break-word;
+}
+
+.cube-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  min-height: 100vh;
+  background: radial-gradient(circle at 50% 25%, #122347 0%, #071022 72%);
+}
+
+/* ============================================================================
+ * 상단 글래스모피즘 HUD
+ * ============================================================================ */
+.hud-bar {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: max(8px, env(safe-area-inset-top, 0px))
+    max(12px, env(safe-area-inset-right, 0px))
+    8px
+    max(12px, env(safe-area-inset-left, 0px));
+  background: var(--panel-glass);
+  border-bottom: 1px solid var(--panel-border);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.hud-group,
+.hud-metrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hud-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-inline-size: var(--target-size);
+  min-block-size: var(--target-size);
+  padding: 4px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 29, 58, 0.85);
+  color: var(--text-main);
+  font-size: 0.79rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 100ms ease;
+}
+
+.hud-btn:hover {
+  background: rgba(30, 52, 96, 0.92);
+  border-color: var(--accent);
+}
+
+.hud-btn:active {
+  transform: scale(0.96);
+}
+
+.hud-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 12px rgba(0, 240, 255, 0.22);
+}
+
+.stage-pill {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: linear-gradient(135deg, rgba(14, 116, 144, 0.42), rgba(30, 58, 138, 0.42));
+}
+
+.phase-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+}
+
+.metric-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-variant-numeric: tabular-nums;
+}
+
+.metric-gold {
+  color: var(--gold);
+}
+
+.metric-score {
+  color: #38bdf8;
+}
+
+.metric-lives {
+  color: #fb7185;
+}
+
+.metric-holes {
+  color: #4ade80;
+}
+
+.metric-guards {
+  color: #f472b6;
+}
+
+.metric-compass {
+  color: var(--accent);
+}
+
+/* ============================================================================
+ * 3D 캔버스 뷰포트 & 오버레이 배지
+ * ============================================================================ */
+.viewport-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  touch-action: none;
+}
+
+#cube-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  outline: none;
+}
+
+#cube-canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.cube-info-badge {
+  position: absolute;
+  top: 14px;
+  right: max(14px, env(safe-area-inset-right, 0px));
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 162px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: rgba(9, 19, 41, 0.76);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  backdrop-filter: blur(10px);
+  font-size: 0.78rem;
+  pointer-events: none;
+}
+
+.cube-info-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cube-info-key {
+  color: var(--text-muted);
+}
+
+/* ============================================================================
+ * 팩맨 빨간 파워 모드(RED OVERDRIVE) 비네트 & 상단 타이머 게이지
+ * ============================================================================ */
+.power-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  box-shadow: inset 0 0 90px rgba(255, 34, 68, 0.58), inset 0 0 24px rgba(239, 68, 68, 0.72);
+  border: 3px solid rgba(255, 51, 85, 0.65);
+  animation: powerPulse 0.65s ease-in-out infinite alternate;
+}
+
+.power-vignette.is-warning {
+  animation: powerPulse 0.22s ease-in-out infinite alternate;
+}
+
+.power-vignette[hidden],
+.power-hud-bar[hidden] {
+  display: none;
+}
+
+@keyframes powerPulse {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.power-hud-bar {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 17;
+  width: min(90vw, 370px);
+  padding: 7px 14px 9px;
+  border-radius: 14px;
+  background: rgba(58, 9, 24, 0.9);
+  border: 1px solid rgba(255, 51, 85, 0.78);
+  box-shadow: 0 10px 28px rgba(220, 38, 38, 0.35);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+
+.power-hud-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #ffe4e6;
+}
+
+.power-hud-row strong {
+  color: #fde047;
+  font-variant-numeric: tabular-nums;
+}
+
+.power-hud-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.75);
+  overflow: hidden;
+}
+
+.power-hud-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f97316, #ff2244);
+  transition: width 80ms linear;
+}
+
+/* ============================================================================
+ * 1층 완전 1인칭(0° 울펜슈타인) 크로스헤어 & 상시 팩맨 미로 레이더 미니맵
+ * ============================================================================ */
+.fps-hud {
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  pointer-events: none;
+}
+
+.fps-hud[hidden],
+.maze-radar-wrap[hidden],
+.fps-ladder-hint[hidden] {
+  display: none;
+}
+
+.fps-compass-pill {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(6, 18, 42, 0.82);
+  border: 1px solid rgba(0, 240, 255, 0.48);
+  color: #bae6fd;
+  font-size: 0.8rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(8px);
+}
+
+.fps-crosshair {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 18px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+}
+
+.fps-crosshair::before,
+.fps-crosshair::after {
+  content: '';
+  position: absolute;
+  background: rgba(0, 240, 255, 0.78);
+  box-shadow: 0 0 8px rgba(0, 240, 255, 0.65);
+}
+
+.fps-crosshair::before {
+  top: 8px;
+  left: 0;
+  width: 18px;
+  height: 2px;
+}
+
+.fps-crosshair::after {
+  left: 8px;
+  top: 0;
+  width: 2px;
+  height: 18px;
+}
+
+.fps-ladder-hint {
+  position: absolute;
+  bottom: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 15px;
+  border-radius: 999px;
+  background: rgba(12, 46, 36, 0.9);
+  border: 1px solid #4ade80;
+  color: #dcfce7;
+  font-size: 0.84rem;
+  font-weight: 700;
+  word-break: keep-all;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.maze-radar-wrap {
+  position: absolute;
+  top: 158px;
+  right: max(14px, env(safe-area-inset-right, 0px));
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: rgba(6, 16, 36, 0.86);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.maze-radar-wrap.is-power-mode {
+  border-color: #ff2244;
+  box-shadow: 0 0 22px rgba(255, 34, 68, 0.55);
+}
+
+.radar-title {
+  font-size: 0.73rem;
+  font-weight: 800;
+  color: #7dd3fc;
+  letter-spacing: 0.04em;
+}
+
+.maze-radar-wrap.is-power-mode .radar-title {
+  color: #fda4af;
+}
+
+#maze-radar {
+  display: block;
+  border-radius: 10px;
+  border: 1.5px solid rgba(56, 189, 248, 0.45);
+}
+
+.maze-radar-wrap.is-power-mode #maze-radar {
+  border-color: #ff2244;
+}
+
+.radar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.radar-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.radar-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.dot-player {
+  background: #00f0ff;
+  box-shadow: 0 0 6px #00f0ff;
+}
+
+.dot-ladder {
+  background: #4ade80;
+}
+
+.dot-gold {
+  background: #facc15;
+}
+
+.dot-guard {
+  background: #ff2e63;
+  border: 1px solid #fde047;
+}
+
+.preview-bar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(9, 20, 46, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(12px);
+  max-width: min(94vw, 680px);
+}
+
+.preview-bar[hidden] {
+  display: none;
+}
+
+.preview-text {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.preview-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(0, 240, 255, 0.16);
+  color: #e0f2fe;
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.preview-pill strong {
+  color: #fde047;
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-hint {
+  font-size: 0.78rem;
+  color: #cbd5e1;
+  word-break: keep-all;
+}
+
+.preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.preview-btn {
+  min-block-size: 32px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(20, 38, 76, 0.9);
+  color: #f8fafc;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.preview-btn:hover {
+  border-color: var(--accent);
+}
+
+.preview-btn-start {
+  border: none;
+  background: linear-gradient(135deg, #06b6d4, #3b82f6);
+  color: #ffffff;
+}
+
+.status-banner {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-10px);
+  z-index: 15;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(10, 22, 48, 0.9);
+  border: 1px solid var(--accent);
+  color: #e0f2fe;
+  font-size: 0.85rem;
+  font-weight: 600;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease, transform 220ms ease;
+  text-align: center;
+  word-break: keep-all;
+  max-width: min(92vw, 580px);
+}
+
+.status-banner.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.desktop-hint-bar {
+  position: absolute;
+  bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(9, 19, 41, 0.76);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #cbd5e1;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.desktop-hint-bar kbd,
+.help-list kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(30, 41, 59, 0.95);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #f8fafc;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.75rem;
+}
+
+/* 모바일 터치 전용 하단 듀얼 컨트롤 (PC 창 축소 시에는 숨김 유지) */
+.mobile-controls {
+  display: none;
+  position: absolute;
+  inset-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
+  bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  z-index: 16;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.touch-dpad,
+.mobile-orbit-dock,
+.touch-actions {
+  pointer-events: auto;
+}
+
+.touch-dpad {
+  display: grid;
+  grid-template-columns: repeat(3, 48px);
+  grid-template-rows: repeat(3, 48px);
+  gap: 4px;
+  padding: 6px;
+  border-radius: 18px;
+  background: rgba(9, 19, 41, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  backdrop-filter: blur(10px);
+}
+
+.dpad-up {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.dpad-left {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.dpad-right {
+  grid-column: 3;
+  grid-row: 2;
+}
+
+.dpad-down {
+  grid-column: 2;
+  grid-row: 3;
+}
+
+.touch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 46px;
+  min-block-size: 46px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  background: rgba(20, 38, 76, 0.88);
+  color: var(--text-main);
+  font-size: 0.92rem;
+  font-weight: 800;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.touch-btn.is-pressed,
+.touch-btn:active {
+  background: rgba(0, 240, 255, 0.28);
+  border-color: var(--accent);
+  transform: scale(0.95);
+}
+
+.mobile-orbit-dock {
+  display: flex;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 14px;
+  background: rgba(9, 19, 41, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  backdrop-filter: blur(10px);
+}
+
+.dock-btn {
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(20, 38, 76, 0.88);
+  color: var(--text-main);
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.touch-actions {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 18px;
+  background: rgba(9, 19, 41, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  backdrop-filter: blur(10px);
+}
+
+.touch-climb-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.touch-climb {
+  padding: 0 10px;
+  font-size: 0.78rem;
+}
+
+.touch-dig-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 52px);
+  gap: 5px;
+}
+
+.touch-dig-mini,
+.touch-dig-front {
+  border-color: rgba(250, 204, 21, 0.65);
+  background: linear-gradient(135deg, rgba(202, 138, 4, 0.78), rgba(234, 88, 12, 0.78));
+  color: #fef9c3;
+  font-size: 0.8rem;
+}
+
+.touch-dig-front {
+  grid-column: 1 / -1;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .desktop-hint-bar {
+    display: none;
+  }
+  .mobile-controls {
+    display: flex;
+  }
+}
+
+@media (max-width: 1360px) {
+  .hud-label-wide,
+  .phase-badge {
+    display: none;
+  }
+}
+
+@media (max-width: 780px) {
+  .hud-label-optional,
+  .phase-badge {
+    display: none;
+  }
+  .desktop-hint-bar {
+    font-size: 0.72rem;
+    white-space: normal;
+    text-align: center;
+    max-width: 92vw;
+  }
+}
+
+/* ============================================================================
+ * 게임 상태 오버레이 (일시정지 / 압사 실패 / 클리어 / 게임 오버)
+ * ============================================================================ */
+.game-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(4, 10, 24, 0.68);
+  backdrop-filter: blur(6px);
+}
+
+.game-overlay[hidden] {
+  display: none;
+}
+
+.overlay-card {
+  width: min(92vw, 430px);
+  padding: 24px 26px;
+  border-radius: 18px;
+  background: rgba(11, 23, 49, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.65);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.overlay-badge {
+  display: inline-flex;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #fef08a;
+  background: rgba(250, 204, 21, 0.15);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+}
+
+.overlay-card h1 {
+  margin: 2px 0 0;
+  font-size: 1.32rem;
+  word-break: keep-all;
+}
+
+.overlay-card p {
+  margin: 0 0 6px;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: #cbd5e1;
+  word-break: keep-all;
+}
+
+.overlay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 40px;
+  padding: 8px 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(15, 29, 58, 0.9);
+  color: var(--text-main);
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.secondary-btn:hover {
+  border-color: var(--accent);
+}
+
+/* ============================================================================
+ * 에러 오버레이 & 네이티브 모달 <dialog>
+ * ============================================================================ */
+.error-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(5, 11, 24, 0.9);
+}
+
+.error-overlay[hidden] {
+  display: none;
+}
+
+.error-card {
+  max-width: 420px;
+  padding: 24px;
+  border-radius: 16px;
+  background: #0f1c3a;
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  text-align: center;
+}
+
+.game-dialog {
+  width: min(92vw, 520px);
+  max-height: 85dvh;
+  padding: 20px 22px;
+  border-radius: 18px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: #0d1a36;
+  color: var(--text-main);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.62);
+}
+
+.game-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.game-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.game-dialog::backdrop {
+  background: rgba(3, 8, 20, 0.72);
+  backdrop-filter: blur(5px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dialog-header h1 {
+  margin: 0;
+  font-size: 1.08rem;
+  text-wrap: balance;
+}
+
+.dialog-desc {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  color: #cbd5e1;
+  text-wrap: pretty;
+}
+
+.icon-close-btn {
+  min-inline-size: 36px;
+  min-block-size: 36px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(30, 41, 59, 0.8);
+  color: var(--text-main);
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+.stage-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.stage-option-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 29, 58, 0.82);
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.stage-option-btn:hover,
+.stage-option-btn.is-current {
+  border-color: var(--accent);
+  background: rgba(0, 240, 255, 0.14);
+}
+
+.stage-option-title {
+  font-weight: 700;
+  font-size: 0.94rem;
+}
+
+.stage-option-meta {
+  font-size: 0.78rem;
+  color: #cbd5e1;
+}
+
+.help-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  color: #e2e8f0;
+}
+
+.help-list li {
+  text-wrap: pretty;
+}
+
+.dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 40px;
+  padding: 8px 18px;
+  border-radius: 10px;
+  border: none;
+  background: linear-gradient(135deg, #06b6d4, #3b82f6);
+  color: #ffffff;
+  font-size: 0.9rem;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+/* ============================================================================
+ * 레트로 CRT 아케이드 미니게임 오버레이 (인베이더 / 갤럭시 / 테트리스)
+ * ============================================================================ */
+.arcade-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  background: rgba(3, 7, 18, 0.86);
+  backdrop-filter: blur(8px);
+  overscroll-behavior: contain;
+}
+
+.arcade-overlay[hidden] {
+  display: none;
+}
+
+.arcade-cabinet {
+  width: min(520px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 2px solid rgba(56, 189, 248, 0.55);
+  background: linear-gradient(180deg, rgba(13, 21, 44, 0.97), rgba(9, 13, 30, 0.98));
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.72),
+    0 0 36px rgba(192, 132, 252, 0.22);
+}
+
+.arcade-overlay[data-game-type="INVADERS"] .arcade-cabinet {
+  border-color: rgba(74, 222, 128, 0.65);
+}
+
+.arcade-overlay[data-game-type="GALAGA"] .arcade-cabinet {
+  border-color: rgba(244, 114, 182, 0.68);
+}
+
+.arcade-overlay[data-game-type="TETRIS"] .arcade-cabinet {
+  border-color: rgba(250, 204, 21, 0.72);
+}
+
+.arcade-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.arcade-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.arcade-badge {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #c084fc;
+}
+
+.arcade-title-wrap h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.arcade-abort-btn {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.82);
+  color: #cbd5e1;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.arcade-abort-btn:hover {
+  border-color: #fb7185;
+  color: #fff;
+}
+
+.arcade-mission {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+.arcade-hud-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.arcade-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.arcade-chip-label {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.62rem;
+  color: #94a3b8;
+  letter-spacing: 0.06em;
+}
+
+.arcade-chip strong {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.88rem;
+  color: #f8fafc;
+}
+
+.arcade-chip.is-goal strong {
+  color: #fde047;
+}
+
+.arcade-chip.is-lives strong {
+  color: #fb7185;
+}
+
+.arcade-screen-frame {
+  position: relative;
+  width: 100%;
+  max-height: 58vh;
+  aspect-ratio: 480 / 540;
+  margin-inline: auto;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 2px solid rgba(56, 189, 248, 0.45);
+  background: #050816;
+  box-shadow: inset 0 0 28px rgba(0, 240, 255, 0.14);
+}
+
+#arcade-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.arcade-scanlines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.03) 0px,
+    rgba(255, 255, 255, 0.03) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+.arcade-result {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
+  background: rgba(5, 10, 25, 0.88);
+  backdrop-filter: blur(4px);
+}
+
+.arcade-result[hidden] {
+  display: none;
+}
+
+.arcade-result-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.arcade-result-badge.is-win {
+  background: rgba(34, 197, 94, 0.22);
+  border: 1px solid #4ade80;
+  color: #86efac;
+}
+
+.arcade-result-badge.is-lose {
+  background: rgba(244, 63, 94, 0.22);
+  border: 1px solid #fb7185;
+  color: #fda4af;
+}
+
+.arcade-result h3 {
+  margin: 0;
+  font-size: 1.2rem;
+  color: #ffffff;
+}
+
+.arcade-result p {
+  margin: 0;
+  font-size: 0.86rem;
+  color: #cbd5e1;
+  line-height: 1.48;
+  max-width: 340px;
+}
+
+.arcade-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.arcade-controls-hint {
+  text-align: center;
+  font-size: 0.76rem;
+  color: #94a3b8;
+}
+
+.arcade-controls-hint kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  margin-inline: 1px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(30, 41, 59, 0.85);
+  color: #f8fafc;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.7rem;
+}
+
+.arcade-touch-pad {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.arcade-touch-pad[data-pad-mode="SHOOTER"] .mini-tetris-only {
+  display: none;
+}
+
+.arcade-touch-pad[data-pad-mode="TETRIS"] .mini-shooter-only {
+  display: none;
+}
+
+.mini-pad-btn {
+  min-width: 58px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  font-weight: 700;
+  font-size: 0.84rem;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+
+.mini-pad-btn.is-fire,
+.mini-pad-btn.is-drop {
+  border-color: rgba(250, 204, 21, 0.72);
+  background: linear-gradient(135deg, rgba(234, 179, 8, 0.32), rgba(249, 115, 22, 0.32));
+  color: #fef08a;
+}
+
+.mini-pad-btn:active {
+  transform: scale(0.95);
+  background: rgba(56, 189, 248, 0.35);
+}
+
+/* 스테이지 모달 내 레트로 미니게임 바로 미리보기 섹션 */
+.mini-preview-section {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mini-preview-heading {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: #fde047;
+}
+
+.mini-preview-desc {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+
+.mini-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.mini-preview-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 10px 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  background: rgba(15, 23, 42, 0.88);
+  color: #f8fafc;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.mini-preview-btn small {
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: #94a3b8;
+}
+
+.mini-preview-btn.is-invaders:hover {
+  border-color: #4ade80;
+  background: rgba(34, 197, 94, 0.16);
+  transform: translateY(-1px);
+}
+
+.mini-preview-btn.is-galaga:hover {
+  border-color: #f472b6;
+  background: rgba(244, 114, 182, 0.16);
+  transform: translateY(-1px);
+}
+
+.mini-preview-btn.is-tetris:hover {
+  border-color: #facc15;
+  background: rgba(250, 204, 21, 0.18);
+  transform: translateY(-1px);
+}
+
+@media (max-width: 560px) {
+  .mini-preview-grid {
+    grid-template-columns: 1fr;
+  }
+}
