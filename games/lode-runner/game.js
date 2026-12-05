@@ -1611,15 +1611,22 @@ class LodeRunnerEngine {
     const nearCol = Math.abs(p.x - col) < 0.42;
 
     const ladderAtCenter = nearCol && this._isClimbableLadder(col, Math.floor(p.y + 0.52));
+    const ladderSupport = this._isClimbableLadder(col, Math.floor(p.y + 0.52));
     const ladderAbove = nearCol && this._isClimbableLadder(col, Math.floor(p.y + 0.08));
-    const ladderBelow = nearCol && this._isClimbableLadder(col, Math.floor(p.y + 0.96));
+    const ladderBelow = nearCol && this._isClimbableLadder(col, Math.floor(p.y + 0.995));
+    const topLadderRowForClimb = this._getClimbTopLadderRow(col, p.y, nearCol);
+    const minClimbY = topLadderRowForClimb >= 0 ? Math.max(0, topLadderRowForClimb - 1) : 0;
+    // 발밑이 최상단 사다리에 걸쳐 있고 아직 위 플랫폼 높이(minClimbY)까지 덜 올라왔다면 끝까지 오를 수 있도록 허용
+    const canClimbUp =
+      topLadderRowForClimb >= 0 &&
+      (ladderAtCenter || ladderAbove || (ladderBelow && p.y > minClimbY + 0.004));
     const onRope =
       p.ropeDropCooldown <= 0 &&
       this._isRope(col, row) &&
       Math.abs(p.y - row) < 0.25;
 
     const supported =
-      ladderAtCenter ||
+      ladderSupport ||
       onRope ||
       (p.y >= row - 0.03 && this._hasSupportUnder(col, row));
 
@@ -1678,7 +1685,7 @@ class LodeRunnerEngine {
     }
 
     // C. 사다리 오르기/내려가기 (UP / DOWN)
-    const wantsClimbUp = move.up && (ladderAtCenter || ladderAbove);
+    const wantsClimbUp = move.up && canClimbUp;
     const wantsClimbDown = move.down && (ladderAtCenter || ladderBelow);
 
     if (wantsClimbUp || wantsClimbDown) {
@@ -1703,9 +1710,7 @@ class LodeRunnerEngine {
           if (headRow < 0) {
             p.y = 0;
           } else if (!this._isSolidOrIntactBrick(col, headRow)) {
-            // 사다리 맨 꼭대기 윗칸까지만 올라갈 수 있도록 제한
-            const topLadderRow = this._findTopConnectedLadderRow(col, Math.floor(p.y + 0.52));
-            const minClimbY = Math.max(0, topLadderRow - 1);
+            // 사다리 맨 꼭대기 바로 윗칸(플랫폼 높이)까지 끊김 없이 올라설 수 있도록 제한
             p.y = Math.max(minClimbY, nextY);
           } else {
             p.y = Math.max(headRow + 1, nextY);
@@ -1773,6 +1778,28 @@ class LodeRunnerEngine {
       r -= 1;
     }
     return r;
+  }
+
+  /**
+   * 현재 캐릭터(플레이어/가드)의 중심·머리·발밑 중 연결된 사다리의 최상단 행을 반환합니다.
+   * 사다리 꼭대기 경계(topLadderRow - 0.52 ~ topLadderRow - 1.0)에서 끊기지 않고
+   * 완전히 위 플랫폼 높이까지 올라설 수 있게 해주는 핵심 헬퍼입니다.
+   */
+  _getClimbTopLadderRow(col, y, nearCol) {
+    if (!nearCol) return -1;
+    const centerRow = Math.floor(y + 0.52);
+    if (this._isClimbableLadder(col, centerRow)) {
+      return this._findTopConnectedLadderRow(col, centerRow);
+    }
+    const aboveRow = Math.floor(y + 0.08);
+    if (this._isClimbableLadder(col, aboveRow)) {
+      return this._findTopConnectedLadderRow(col, aboveRow);
+    }
+    const footRow = Math.floor(y + 0.995);
+    if (this._isClimbableLadder(col, footRow)) {
+      return this._findTopConnectedLadderRow(col, footRow);
+    }
+    return -1;
   }
 
   /**
@@ -2137,6 +2164,12 @@ class LodeRunnerEngine {
       pickupCooldown: 0,
       goldHoldTimer: 0,
       carryingGold: null,
+      lastGridIntent: null,
+      stuckAnchorX: col,
+      stuckAnchorY: row,
+      stuckTimer: 0,
+      stuckEscapeDir: null,
+      stuckEscapeTimer: 0,
       animPhase: id * 1.1,
       mesh: this._createGuardMesh()
     };
@@ -2144,6 +2177,7 @@ class LodeRunnerEngine {
 
   /**
    * 플레이어 위치에서 역방향 BFS 거리 필드를 계산하여 가드 AI의 길찾기 가이드를 생성합니다.
+   * 플레이어가 공중에서 떨어지는 중일 때도 착지 예정 지점을 함께 출발점으로 넣어 길찾기 단절을 막습니다.
    */
   _rebuildAiDistanceField() {
     this.aiField.fill(-1);
@@ -2156,6 +2190,28 @@ class LodeRunnerEngine {
     const startIdx = pr * COLS + pc;
     this.aiField[startIdx] = 0;
     queue[tail++] = startIdx;
+
+    if (
+      !this._hasGuardSupportUnder(pc, pr) &&
+      !this._isClimbableLadder(pc, pr) &&
+      !this._isRope(pc, pr)
+    ) {
+      let landR = pr;
+      while (
+        landR + 1 < ROWS &&
+        !this._isSolidOrIntactBrick(pc, landR + 1) &&
+        !this._hasGuardSupportUnder(pc, landR) &&
+        !this._isClimbableLadder(pc, landR) &&
+        !this._isRope(pc, landR)
+      ) {
+        landR += 1;
+      }
+      const landIdx = landR * COLS + pc;
+      if (this.aiField[landIdx] === -1 && !this._isSolidOrIntactBrick(pc, landR)) {
+        this.aiField[landIdx] = 0;
+        queue[tail++] = landIdx;
+      }
+    }
 
     while (head < tail) {
       const idx = queue[head++];
@@ -2375,23 +2431,37 @@ class LodeRunnerEngine {
         }
       }
 
+      if (guard.stuckEscapeTimer > 0) {
+        guard.stuckEscapeTimer = Math.max(0, guard.stuckEscapeTimer - dt);
+        if (guard.stuckEscapeTimer === 0) {
+          guard.stuckEscapeDir = null;
+        }
+      }
+
       // 6) 추락 및 AI 이동 판정
-      const nearCol = Math.abs(guard.x - col) < 0.36;
+      const nearCol = Math.abs(guard.x - col) < 0.42;
       const ladderAtCenter = nearCol && this._isClimbableLadder(col, Math.floor(guard.y + 0.52));
+      const ladderSupport = this._isClimbableLadder(col, Math.floor(guard.y + 0.52));
       const ladderAbove = nearCol && this._isClimbableLadder(col, Math.floor(guard.y + 0.08));
-      const ladderBelow = nearCol && this._isClimbableLadder(col, Math.floor(guard.y + 0.96));
+      const ladderBelow = nearCol && this._isClimbableLadder(col, Math.floor(guard.y + 0.995));
+      const topLadderRowForClimb = this._getClimbTopLadderRow(col, guard.y, nearCol);
+      const minClimbY = topLadderRowForClimb >= 0 ? Math.max(0, topLadderRowForClimb - 1) : 0;
+      const canClimbUp =
+        topLadderRowForClimb >= 0 &&
+        (ladderAtCenter || ladderAbove || (ladderBelow && guard.y > minClimbY + 0.004));
       const onRope =
         guard.ropeDropCooldown <= 0 &&
         this._isRope(col, row) &&
         Math.abs(guard.y - row) < 0.24;
 
       const supported =
-        ladderAtCenter ||
+        ladderSupport ||
         onRope ||
         (guard.y >= row - 0.03 && this._hasGuardSupportUnder(col, row));
 
       if (!supported) {
         guard.state = 'FALL';
+        guard.stuckTimer = 0;
         const dxSnap = col - guard.x;
         guard.x += Math.sign(dxSnap) * Math.min(Math.abs(dxSnap), SNAP_SPEED * dt);
         const prevY = guard.y;
@@ -2425,13 +2495,22 @@ class LodeRunnerEngine {
         continue;
       }
 
-      // BFS 거리 필드를 바탕으로 최적 이동 방향 결정
-      const intent = this._chooseGuardDirection(guard, col, row, ladderAtCenter, ladderAbove, ladderBelow, onRope);
+      // BFS 거리 필드와 축 정렬 우선 조향을 바탕으로 최적 이동 방향 결정
+      const intent = this._chooseGuardDirection(
+        guard,
+        col,
+        row,
+        ladderAtCenter,
+        canClimbUp,
+        ladderBelow,
+        onRope
+      );
 
       if (intent === 'drop_rope') {
         guard.y += 0.28;
         guard.ropeDropCooldown = 0.28;
         guard.state = 'FALL';
+        guard.stuckTimer = 0;
         continue;
       }
 
@@ -2445,8 +2524,7 @@ class LodeRunnerEngine {
           if (headRow < 0) {
             guard.y = 0;
           } else if (!this._isSolidOrIntactBrick(col, headRow)) {
-            const topLadderRow = this._findTopConnectedLadderRow(col, Math.floor(guard.y + 0.52));
-            guard.y = Math.max(Math.max(0, topLadderRow - 1), nextY);
+            guard.y = Math.max(minClimbY, nextY);
           } else {
             guard.y = Math.max(headRow + 1, nextY);
           }
@@ -2488,59 +2566,150 @@ class LodeRunnerEngine {
         guard.state = onRope ? 'ROPE' : 'IDLE';
         guard.animPhase += dt * 2.5;
       }
+
+      // 7) 스턱(Stuck) 자동 감지기: 예외 상황에서 0.65초 이상 제자리에 갇히면 중앙 정렬 후 대안 방향 탐색
+      const movedDist = Math.hypot(guard.x - guard.stuckAnchorX, guard.y - guard.stuckAnchorY);
+      if (movedDist > 0.12) {
+        guard.stuckAnchorX = guard.x;
+        guard.stuckAnchorY = guard.y;
+        guard.stuckTimer = 0;
+      } else if (Math.hypot(guard.x - this.player.x, guard.y - this.player.y) > 0.85) {
+        guard.stuckTimer += dt;
+        if (guard.stuckTimer >= 0.65) {
+          guard.stuckTimer = 0;
+          guard.stuckAnchorX = guard.x;
+          guard.stuckAnchorY = guard.y;
+          // 현재 유효한 격자 중심에 살짝 정렬해 모서리 끼임 해제
+          if (!this._isSolidOrIntactBrick(col, row)) {
+            guard.x = THREE.MathUtils.lerp(guard.x, col, 0.6);
+            guard.y = THREE.MathUtils.lerp(guard.y, row, 0.6);
+          }
+          // 직전 고착 방향을 피해 탈출 가능한 다른 유효 방향을 0.55초간 우선 부여
+          const altDirs = this._getValidGuardCellDirections(col, row, guard).filter(
+            (d) => d !== guard.lastGridIntent
+          );
+          if (altDirs.length > 0) {
+            guard.stuckEscapeDir = altDirs[Math.floor(Math.random() * altDirs.length)];
+            guard.stuckEscapeTimer = 0.55;
+          }
+          guard.lastGridIntent = null;
+        }
+      }
     }
   }
 
-  _chooseGuardDirection(guard, col, row, ladderAtCenter, ladderAbove, ladderBelow, onRope) {
+  /**
+   * 현재 격자 셀 (col, row)에서 BFS 그래프 규칙과 100% 동일하게 이동 가능한 방향 목록을 반환합니다.
+   */
+  _getValidGuardCellDirections(col, row, guard) {
+    const dirs = [];
+    const hasCellHorizontalSupport =
+      this._hasGuardSupportUnder(col, row) ||
+      this._isClimbableLadder(col, row) ||
+      this._isRope(col, row);
+    const hasLadderInCell = this._isClimbableLadder(col, row);
+    const hasLadderBelowCell = this._isClimbableLadder(col, row + 1);
+    const hasRopeInCell = guard.ropeDropCooldown <= 0 && this._isRope(col, row);
+
+    if (hasCellHorizontalSupport) {
+      if (col > 0 && !this._isSolidOrIntactBrick(col - 1, row)) {
+        dirs.push('left');
+      }
+      if (col + 1 < COLS && !this._isSolidOrIntactBrick(col + 1, row)) {
+        dirs.push('right');
+      }
+    }
+    if (hasLadderInCell && row > 0 && !this._isSolidOrIntactBrick(col, row - 1)) {
+      dirs.push('up');
+    }
+    if ((hasLadderInCell || hasLadderBelowCell) && row + 1 < ROWS && !this._isSolidOrIntactBrick(col, row + 1)) {
+      dirs.push('down');
+    }
+    if (hasRopeInCell && !hasLadderInCell && row + 1 < ROWS && !this._isSolidOrIntactBrick(col, row + 1)) {
+      dirs.push('drop_rope');
+    }
+    return dirs;
+  }
+
+  /**
+   * 2단계 축 정렬 우선(Axis-Aligned Grid Steering) 가드 방향 결정기
+   * 1단계: 현재 격자 셀 (col, row)에서 BFS 기준 최적 출구(best.dir)를 먼저 확정합니다.
+   * 2단계: 목표 출구 축과 직교하는 좌표 오차가 크면, 반대 방향으로 도망가지 않고
+   *        먼저 현재 셀 중심(col 또는 row)으로 이동 정렬한 뒤 매끄럽게 방향을 전환합니다.
+   */
+  _chooseGuardDirection(guard, col, row, ladderAtCenter, canClimbUp, ladderBelow, onRope) {
     const scoreAt = (c, r) => {
       if (c < 0 || c >= COLS || r < 0 || r >= ROWS) return 9999;
       const d = this.aiField[r * COLS + c];
       if (d >= 0) return d;
-      // 경로가 끊겨 있을 때는 맨해튼 거리로 폴백 유도
+      // 경로가 일시적으로 끊겨 있을 때는 맨해튼 거리로 폴백 유도
       return 1000 + Math.abs(c - Math.round(this.player.x)) + Math.abs(r - Math.round(this.player.y));
     };
 
-    const options = [];
-    const alignedX = Math.abs(guard.x - col) < 0.24;
-    const alignedY = Math.abs(guard.y - row) < 0.24;
-
-    if (alignedY) {
-      if (col > 0 && !this._isSolidOrIntactBrick(col - 1, row)) {
-        options.push({ dir: 'left', cost: scoreAt(col - 1, row) });
-      }
-      if (col + 1 < COLS && !this._isSolidOrIntactBrick(col + 1, row)) {
-        options.push({ dir: 'right', cost: scoreAt(col + 1, row) });
-      }
-    }
-
-    if (alignedX) {
-      if ((ladderAtCenter || ladderAbove) && row > 0 && !this._isSolidOrIntactBrick(col, row - 1)) {
-        options.push({ dir: 'up', cost: scoreAt(col, row - 1) });
-      }
-      if ((ladderAtCenter || ladderBelow) && row + 1 < ROWS && !this._isSolidOrIntactBrick(col, row + 1)) {
-        options.push({ dir: 'down', cost: scoreAt(col, row + 1) });
-      }
-      if (onRope && !ladderAtCenter && row + 1 < ROWS && !this._isSolidOrIntactBrick(col, row + 1)) {
-        options.push({ dir: 'drop_rope', cost: scoreAt(col, row + 1) });
-      }
-    }
+    const validDirs = this._getValidGuardCellDirections(col, row, guard);
+    const options = validDirs.map((dir) => {
+      if (dir === 'left') return { dir, cost: scoreAt(col - 1, row) };
+      if (dir === 'right') return { dir, cost: scoreAt(col + 1, row) };
+      if (dir === 'up') return { dir, cost: scoreAt(col, row - 1) };
+      return { dir, cost: scoreAt(col, row + 1) }; // 'down' | 'drop_rope'
+    });
 
     if (options.length === 0) {
+      if (canClimbUp && row > 0 && !this._isSolidOrIntactBrick(col, row - 1)) return 'up';
+      if ((ladderAtCenter || ladderBelow) && row + 1 < ROWS && !this._isSolidOrIntactBrick(col, row + 1)) {
+        return 'down';
+      }
       return this.player.x >= guard.x ? 'right' : 'left';
     }
 
-    // 동일 비용일 때 현재 진행 방향 유지로 떨림 방지 + 다른 가드와 완전히 겹치지 않도록 미세 분산
+    // 1단계: 현재 셀에서 가장 유리한 출구 선택 (동점 시 기존 의도 유지로 미세 떨림 방지)
     let best = options[0];
     let bestScore = Infinity;
     for (const opt of options) {
       let adjusted = opt.cost;
-      if (opt.dir === guard.lastIntent) adjusted -= 0.15;
+      if (opt.dir === guard.lastGridIntent) adjusted -= 0.15;
+      if (guard.stuckEscapeDir && opt.dir === guard.stuckEscapeDir) adjusted -= 1.2;
       if (adjusted < bestScore) {
         bestScore = adjusted;
         best = opt;
       }
     }
-    guard.lastIntent = best.dir;
+    guard.lastGridIntent = best.dir;
+
+    // 2단계: 축 정렬 우선 조향 (사다리 꼭대기·분기점 끼임 및 앞뒤 진동 원천 차단)
+    if (best.dir === 'left' || best.dir === 'right') {
+      const dy = row - guard.y;
+      if (Math.abs(dy) > 0.14) {
+        if (dy < 0 && canClimbUp) {
+          // 아직 목표 행(row)보다 아래에 있음(예: 사다리 최상단 경계) -> 위로 마저 올라감
+          return 'up';
+        }
+        if (dy > 0 && (ladderAtCenter || ladderBelow)) {
+          // 아직 목표 행(row)보다 위에 있음 -> 아래로 마저 내려감
+          return 'down';
+        }
+      }
+      return best.dir;
+    }
+
+    if (best.dir === 'up' || best.dir === 'down' || best.dir === 'drop_rope') {
+      const dx = col - guard.x;
+      if (Math.abs(dx) > 0.14) {
+        const alignDir = dx < 0 ? 'left' : 'right';
+        const checkCol = alignDir === 'left' ? Math.floor(guard.x - 0.14) : Math.ceil(guard.x + 0.14);
+        if (!this._isSolidOrIntactBrick(checkCol, row)) {
+          return alignDir;
+        }
+      }
+      if (best.dir === 'up' && !canClimbUp) {
+        return guard.x > col ? 'left' : guard.x < col ? 'right' : 'idle';
+      }
+      if (best.dir === 'drop_rope' && !onRope) {
+        return guard.x > col ? 'left' : 'right';
+      }
+      return best.dir;
+    }
+
     return best.dir;
   }
 
