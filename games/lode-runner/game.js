@@ -33,25 +33,26 @@ const GAME_ID = 'lode-runner';
 
 /** 고정 물리 시뮬레이션 상수 */
 const FIXED_DT = 1 / 60;
-const WALK_SPEED = 5.8;
-const CLIMB_SPEED = 4.6;
-const ROPE_SPEED = 5.4;
+const WALK_SPEED = 6.0;
+const CLIMB_SPEED = 4.8;
+const ROPE_SPEED = 5.6;
 const FALL_SPEED = 8.8;
-const SNAP_SPEED = 15.0;
-const DIG_DURATION = 0.22;
-const HOLE_DURATION = 5.5;
-const HOLE_WARN_TIME = 1.4;
+const SNAP_SPEED = 16.0;
+const DIG_DURATION = 0.2;
+const HOLE_DURATION = 6.0;
+const HOLE_WARN_TIME = 1.5;
+const STAGE_INTRO_GRACE = 5.0; // 시작 직후 첫 조작 전까지 최대 5초간 가드 대기(움직이면 즉시 시작)
 const GOLD_SCORE = 250;
 const STAGE_CLEAR_BONUS = 1500;
 
 /** 적(Guard) AI 물리 및 함정 상수 */
-const GUARD_WALK_SPEED = 3.55;
-const GUARD_CLIMB_SPEED = 2.95;
-const GUARD_ROPE_SPEED = 3.25;
+const GUARD_WALK_SPEED = 3.35;
+const GUARD_CLIMB_SPEED = 2.85;
+const GUARD_ROPE_SPEED = 3.1;
 const GUARD_FALL_SPEED = 7.8;
-const GUARD_TRAP_TIME = 2.9;
-const GUARD_CLIMB_OUT_TIME = 0.48;
-const GUARD_RESPAWN_TIME = 1.4;
+const GUARD_TRAP_TIME = 3.2;
+const GUARD_CLIMB_OUT_TIME = 0.5;
+const GUARD_RESPAWN_TIME = 1.5;
 const GUARD_TRAP_SCORE = 100;
 const GUARD_CRUSH_SCORE = 150;
 
@@ -69,6 +70,265 @@ function toWorldY(row) {
 }
 
 /**
+ * 숫자 RGB 헥스(0xRRGGBB)를 CSS 문자열('#rrggbb')로 변환
+ */
+function hexToCss(hex) {
+  return `#${(hex >>> 0).toString(16).padStart(6, '0')}`;
+}
+
+/**
+ * Three.js PMREM 기반 프로시저럴 스튜디오 환경맵 생성
+ * - 외부 HDRI 파일 없이도 금속성 바닥, 사다리, 금괴, 헬멧, 가드 갑옷이
+ *   검게 죽지 않고 부드러운 스튜디오 광택을 반사하도록 만듭니다.
+ */
+function createStudioEnvMap(renderer) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x16243d);
+
+  // 상단 소프트박스 조명 패널
+  const topLight = new THREE.Mesh(
+    new THREE.PlaneGeometry(24, 24),
+    new THREE.MeshBasicMaterial({ color: 0xe0f2fe, side: THREE.DoubleSide })
+  );
+  topLight.position.set(0, 12, 0);
+  topLight.rotation.x = Math.PI / 2;
+  envScene.add(topLight);
+
+  // 좌·우 네온 림 패널
+  const leftPanel = new THREE.Mesh(
+    new THREE.PlaneGeometry(18, 12),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
+  );
+  leftPanel.position.set(-14, 2, 4);
+  leftPanel.rotation.y = Math.PI / 2;
+  envScene.add(leftPanel);
+
+  const rightPanel = new THREE.Mesh(
+    new THREE.PlaneGeometry(18, 12),
+    new THREE.MeshBasicMaterial({ color: 0xfde68a, side: THREE.DoubleSide })
+  );
+  rightPanel.position.set(14, 2, 4);
+  rightPanel.rotation.y = -Math.PI / 2;
+  envScene.add(rightPanel);
+
+  // 전면 보조 반사판
+  const frontPanel = new THREE.Mesh(
+    new THREE.PlaneGeometry(22, 12),
+    new THREE.MeshBasicMaterial({ color: 0x94a3b8, side: THREE.DoubleSide })
+  );
+  frontPanel.position.set(0, 1, 14);
+  frontPanel.rotation.y = Math.PI;
+  envScene.add(frontPanel);
+
+  const renderTarget = pmrem.fromScene(envScene, 0.04);
+  pmrem.dispose();
+  return renderTarget;
+}
+
+/**
+ * 모던 3D 조적 벽돌(#)용 절차적 컬러맵 + 범프(요철)맵 생성
+ * - 2단 엇갈린 벽돌 패턴, 입체 베벨 하이라이트, 어두운 줄눈, 미세 네온 회로선 표현
+ */
+function createBrickTextures(theme) {
+  const size = 256;
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const cCtx = colorCanvas.getContext('2d');
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d');
+
+  const baseColor = new THREE.Color(theme.brickHex);
+  const brightColor = baseColor.clone().offsetHSL(0, 0.04, 0.14);
+  const darkColor = baseColor.clone().offsetHSL(0, 0.02, -0.1);
+  const mortarCss = theme.brickMortarHex || '#0d1b2a';
+  const accentCss = hexToCss(theme.brickEdgeHex);
+
+  // 1) 줄눈(모르타르) 배경 채우기
+  cCtx.fillStyle = mortarCss;
+  cCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#181818';
+  bCtx.fillRect(0, 0, size, size);
+
+  // 2) 2단 엇갈린 조적 벽돌 블록 그리기
+  const rows = 4;
+  const rowH = size / rows;
+  const gap = 8;
+
+  for (let r = 0; r < rows; r += 1) {
+    const y = r * rowH;
+    const offset = r % 2 === 1 ? size * 0.25 : 0;
+    const brickW = size / 2;
+
+    for (let i = -1; i <= 2; i += 1) {
+      const bx = i * brickW + offset + gap / 2;
+      const by = y + gap / 2;
+      const bw = brickW - gap;
+      const bh = rowH - gap;
+
+      // 각 벽돌마다 미묘한 명암 변화를 주어 자연스러운 입체감 구현
+      const toneShift = ((r * 7 + (i + 2) * 13) % 5) * 0.018 - 0.036;
+      const tileCol = baseColor.clone().offsetHSL(0, 0, toneShift);
+      const grad = cCtx.createLinearGradient(bx, by, bx, by + bh);
+      grad.addColorStop(0, `#${tileCol.clone().offsetHSL(0, 0, 0.09).getHexString()}`);
+      grad.addColorStop(0.55, `#${tileCol.getHexString()}`);
+      grad.addColorStop(1, `#${tileCol.clone().offsetHSL(0, 0, -0.07).getHexString()}`);
+
+      cCtx.fillStyle = grad;
+      cCtx.fillRect(bx, by, bw, bh);
+
+      // 상단·좌측 밝은 베벨 하이라이트
+      cCtx.fillStyle = `#${brightColor.getHexString()}`;
+      cCtx.globalAlpha = 0.55;
+      cCtx.fillRect(bx, by, bw, 4);
+      cCtx.fillRect(bx, by, 4, bh);
+
+      // 하단·우측 깊은 베벨 음영
+      cCtx.fillStyle = `#${darkColor.getHexString()}`;
+      cCtx.globalAlpha = 0.72;
+      cCtx.fillRect(bx, by + bh - 4, bw, 4);
+      cCtx.fillRect(bx + bw - 4, by, 4, bh);
+      cCtx.globalAlpha = 1;
+
+      // 범프맵: 벽돌 몸통은 높게(밝게), 줄눈은 낮게(어둡게)
+      bCtx.fillStyle = '#d8d8d8';
+      bCtx.fillRect(bx, by, bw, bh);
+      bCtx.fillStyle = '#ffffff';
+      bCtx.fillRect(bx + 2, by + 2, bw - 4, 4);
+      bCtx.fillStyle = '#909090';
+      bCtx.fillRect(bx, by + bh - 3, bw, 3);
+    }
+
+    // 수평 줄눈 중앙에 은은한 네온 에너지 라인
+    cCtx.fillStyle = accentCss;
+    cCtx.globalAlpha = 0.28;
+    cCtx.fillRect(0, y + rowH - 2, size, 2);
+    cCtx.globalAlpha = 1;
+  }
+
+  // 상단 플랫폼 엣지 하이라이트 띠
+  cCtx.fillStyle = accentCss;
+  cCtx.globalAlpha = 0.52;
+  cCtx.fillRect(0, 0, size, 6);
+  cCtx.globalAlpha = 1;
+
+  const colorMap = new THREE.CanvasTexture(colorCanvas);
+  colorMap.colorSpace = THREE.SRGBColorSpace;
+  colorMap.anisotropy = 4;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = 4;
+
+  return { colorMap, bumpMap };
+}
+
+/**
+ * 파괴 불가능한 티타늄 기반암(@)용 절차적 산업용 장갑 플레이트 텍스처 생성
+ * - 벽돌(#)과 0.1초 만에 구분되는 4코너 리벳 + X 보강 리브 + 밝은 메탈 프레임
+ */
+function createSolidTextures(theme) {
+  const size = 256;
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const cCtx = colorCanvas.getContext('2d');
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d');
+
+  const base = new THREE.Color(theme.solidHex);
+  const light = base.clone().offsetHSL(0, 0, 0.14);
+  const dark = base.clone().offsetHSL(0, 0, -0.14);
+
+  // 베이스 메탈 판
+  const grad = cCtx.createLinearGradient(0, 0, size, size);
+  grad.addColorStop(0, `#${light.getHexString()}`);
+  grad.addColorStop(0.5, `#${base.getHexString()}`);
+  grad.addColorStop(1, `#${dark.getHexString()}`);
+  cCtx.fillStyle = grad;
+  cCtx.fillRect(0, 0, size, size);
+
+  bCtx.fillStyle = '#9a9a9a';
+  bCtx.fillRect(0, 0, size, size);
+
+  // 외곽 장갑 프레임
+  cCtx.strokeStyle = '#cbd5e1';
+  cCtx.globalAlpha = 0.45;
+  cCtx.lineWidth = 10;
+  cCtx.strokeRect(10, 10, size - 20, size - 20);
+  cCtx.globalAlpha = 1;
+
+  bCtx.strokeStyle = '#ececec';
+  bCtx.lineWidth = 12;
+  bCtx.strokeRect(10, 10, size - 20, size - 20);
+
+  // 내부 오목 패널
+  cCtx.fillStyle = `#${dark.getHexString()}`;
+  cCtx.globalAlpha = 0.55;
+  cCtx.fillRect(30, 30, size - 60, size - 60);
+  cCtx.globalAlpha = 1;
+
+  // 대각선 X 보강 리브
+  cCtx.strokeStyle = `#${light.getHexString()}`;
+  cCtx.lineWidth = 14;
+  cCtx.beginPath();
+  cCtx.moveTo(42, 42);
+  cCtx.lineTo(size - 42, size - 42);
+  cCtx.moveTo(size - 42, 42);
+  cCtx.lineTo(42, size - 42);
+  cCtx.stroke();
+
+  bCtx.strokeStyle = '#e0e0e0';
+  bCtx.lineWidth = 14;
+  bCtx.beginPath();
+  bCtx.moveTo(42, 42);
+  bCtx.lineTo(size - 42, size - 42);
+  bCtx.moveTo(size - 42, 42);
+  bCtx.lineTo(42, size - 42);
+  bCtx.stroke();
+
+  // 네 모서리 금속 리벳 볼트
+  const rivets = [
+    [28, 28],
+    [size - 28, 28],
+    [28, size - 28],
+    [size - 28, size - 28]
+  ];
+  rivets.forEach(([rx, ry]) => {
+    cCtx.fillStyle = '#e2e8f0';
+    cCtx.beginPath();
+    cCtx.arc(rx, ry, 9, 0, Math.PI * 2);
+    cCtx.fill();
+    cCtx.fillStyle = '#475569';
+    cCtx.beginPath();
+    cCtx.arc(rx + 2, ry + 2, 4, 0, Math.PI * 2);
+    cCtx.fill();
+
+    bCtx.fillStyle = '#ffffff';
+    bCtx.beginPath();
+    bCtx.arc(rx, ry, 9, 0, Math.PI * 2);
+    bCtx.fill();
+  });
+
+  const colorMap = new THREE.CanvasTexture(colorCanvas);
+  colorMap.colorSpace = THREE.SRGBColorSpace;
+  colorMap.anisotropy = 4;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = 4;
+
+  return { colorMap, bumpMap };
+}
+
+/**
  * 배경 사이버 볼트 벽면용 CanvasTexture 생성 (외부 이미지 파일 불필요)
  * @param {string} accentColor - CSS 헥스 컬러
  */
@@ -78,13 +338,17 @@ function createVaultGridTexture(accentColor) {
   canvas.height = 256;
   const ctx = canvas.getContext('2d');
 
-  ctx.fillStyle = '#040814';
+  // 지나치게 어두운 블랙 대신 깊이감 있는 다크 네이비 패널
+  const grad = ctx.createLinearGradient(0, 0, 256, 256);
+  grad.addColorStop(0, '#0c182e');
+  grad.addColorStop(1, '#081122');
+  ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 256);
 
   ctx.strokeStyle = accentColor;
   ctx.globalAlpha = 0.16;
   ctx.lineWidth = 2;
-  ctx.strokeRect(1, 1, 254, 254);
+  ctx.strokeRect(2, 2, 252, 252);
 
   ctx.globalAlpha = 0.08;
   ctx.lineWidth = 1;
@@ -96,6 +360,12 @@ function createVaultGridTexture(accentColor) {
     ctx.lineTo(256, i);
     ctx.stroke();
   }
+
+  // 모서리 미세 테크 마커
+  ctx.fillStyle = accentColor;
+  ctx.globalAlpha = 0.22;
+  ctx.fillRect(8, 8, 6, 6);
+  ctx.fillRect(242, 8, 6, 6);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.RepeatWrapping;
@@ -379,6 +649,7 @@ class LodeRunnerEngine {
     this.stageEnded = false;
     this.escapeActive = false;
     this.fallSoundPlayed = false;
+    this.introGraceTimer = 0;
 
     // 맵 & 엔티티 상태
     this.levelData = null;
@@ -413,6 +684,7 @@ class LodeRunnerEngine {
     this._initSharedAssets();
     this._initBackdrop();
     this._initPlayerMesh();
+    this._initDigPreview();
 
     // 입력 및 UI 이벤트 바인딩
     this.input = new InputManager((action) => this._handleQuickAction(action));
@@ -449,27 +721,32 @@ class LodeRunnerEngine {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.24;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(this.activeTheme.bgHex);
-    this.scene.fog = new THREE.FogExp2(this.activeTheme.fogHex, 0.015);
+    // 안개 농도를 낮춰 맵 가장자리 벽돌과 사다리가 뿌옇게 어두워지지 않게 유지
+    this.scene.fog = new THREE.FogExp2(this.activeTheme.fogHex, 0.0062);
+
+    // 프로시저럴 스튜디오 환경맵(IBL) 적용 → 금속/장갑/금괴가 검게 죽지 않고 선명하게 반사됨
+    this.envTarget = createStudioEnvMap(this.renderer);
+    this.scene.environment = this.envTarget.texture;
 
     const width = Math.max(1, this.viewportEl.clientWidth);
     const height = Math.max(1, this.viewportEl.clientHeight);
     this.camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 160);
 
-    // 조명 구성: 반구광 + 그림자 키 라이트 + 림 라이트 + 플레이어/이펙트 포인트 라이트
-    this.hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x090d16, 0.95);
+    // 균등하고 선명한 3점 + 전역 보강 조명 구성
+    this.hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x26354d, 1.45);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffffff, 2.0);
-    this.keyLight.position.set(10, 16, 22);
+    this.keyLight = new THREE.DirectionalLight(0xffffff, 2.25);
+    this.keyLight.position.set(11, 16, 24);
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(1024, 1024);
     this.keyLight.shadow.camera.near = 2;
-    this.keyLight.shadow.camera.far = 65;
+    this.keyLight.shadow.camera.far = 68;
     this.keyLight.shadow.camera.left = -18;
     this.keyLight.shadow.camera.right = 18;
     this.keyLight.shadow.camera.top = 12;
@@ -477,14 +754,19 @@ class LodeRunnerEngine {
     this.keyLight.shadow.bias = -0.0005;
     this.scene.add(this.keyLight);
 
-    this.rimLight = new THREE.DirectionalLight(this.activeTheme.primaryHex, 1.35);
-    this.rimLight.position.set(-14, 8, -10);
+    // 맵 좌측·하단 암부를 부드럽게 밝혀 벽돌과 가드 시인성을 높이는 전면 보조광
+    this.fillLight = new THREE.DirectionalLight(0xbae6fd, 1.05);
+    this.fillLight.position.set(-14, -4, 18);
+    this.scene.add(this.fillLight);
+
+    this.rimLight = new THREE.DirectionalLight(this.activeTheme.primaryHex, 1.25);
+    this.rimLight.position.set(-12, 10, -10);
     this.scene.add(this.rimLight);
 
-    this.playerLight = new THREE.PointLight(this.activeTheme.lightHex, 2.4, 9.5, 1.6);
+    this.playerLight = new THREE.PointLight(this.activeTheme.lightHex, 2.1, 13.0, 1.4);
     this.scene.add(this.playerLight);
 
-    this.fxLight = new THREE.PointLight(0xffffff, 0, 10, 1.8);
+    this.fxLight = new THREE.PointLight(0xffffff, 0, 11, 1.6);
     this.scene.add(this.fxLight);
     this.fxLightTimer = 0;
 
@@ -526,141 +808,186 @@ class LodeRunnerEngine {
    * 2. 공유 지오메트리 및 테마 연동 머티리얼 풀 생성 (드로우 효율 극대화)
    */
   _initSharedAssets() {
+    this.brickTextures = createBrickTextures(this.activeTheme);
+    this.solidTextures = createSolidTextures(this.activeTheme);
+
     this.geometries = {
-      brickCore: new THREE.BoxGeometry(0.95, 0.95, 0.9),
-      brickTrim: new THREE.BoxGeometry(0.84, 0.14, 0.06),
-      brickEdge: new THREE.EdgesGeometry(new THREE.BoxGeometry(0.96, 0.96, 0.92)),
+      brickCore: new THREE.BoxGeometry(0.96, 0.96, 0.92),
+      brickTopDeck: new THREE.BoxGeometry(0.96, 0.08, 0.94),
+      brickTrim: new THREE.BoxGeometry(0.88, 0.09, 0.05),
+      brickEdge: new THREE.EdgesGeometry(new THREE.BoxGeometry(0.97, 0.97, 0.93)),
       holeFillBar: new THREE.BoxGeometry(0.84, 0.1, 0.86),
       solidCube: new THREE.BoxGeometry(0.98, 0.98, 0.98),
-      solidCap: new THREE.BoxGeometry(0.7, 0.7, 1.03),
-      ladderRail: new THREE.CylinderGeometry(0.05, 0.05, 1.02, 8),
-      ladderRung: new THREE.CylinderGeometry(0.04, 0.04, 0.68, 8),
-      ropeBar: new THREE.CylinderGeometry(0.048, 0.048, 1.02, 10),
-      ropeNode: new THREE.SphereGeometry(0.075, 8, 8),
-      goldCrystal: new THREE.OctahedronGeometry(0.32, 0),
-      goldHalo: new THREE.TorusGeometry(0.38, 0.032, 8, 24),
+      solidEdge: new THREE.EdgesGeometry(new THREE.BoxGeometry(0.99, 0.99, 0.99)),
+      ladderRail: new THREE.CylinderGeometry(0.055, 0.055, 1.02, 8),
+      ladderRung: new THREE.CylinderGeometry(0.044, 0.044, 0.7, 8),
+      ropeBar: new THREE.CylinderGeometry(0.05, 0.05, 1.02, 10),
+      ropeNode: new THREE.SphereGeometry(0.08, 8, 8),
+      goldCrystal: new THREE.OctahedronGeometry(0.33, 0),
+      goldHalo: new THREE.TorusGeometry(0.39, 0.034, 8, 24),
       spawnPad: new THREE.RingGeometry(0.24, 0.34, 24),
       debrisCube: new THREE.BoxGeometry(0.18, 0.18, 0.18),
       sparkle: new THREE.OctahedronGeometry(0.11, 0),
-      laserUnit: new THREE.CylinderGeometry(0.045, 0.045, 1, 8),
-      laserGlowUnit: new THREE.CylinderGeometry(0.12, 0.12, 1, 8),
-      guardTorso: new THREE.BoxGeometry(0.46, 0.43, 0.28),
-      guardCore: new THREE.BoxGeometry(0.2, 0.18, 0.3),
-      guardHead: new THREE.BoxGeometry(0.34, 0.28, 0.3),
-      guardVisor: new THREE.BoxGeometry(0.28, 0.1, 0.17),
+      laserUnit: new THREE.CylinderGeometry(0.048, 0.048, 1, 8),
+      laserGlowUnit: new THREE.CylinderGeometry(0.125, 0.125, 1, 8),
+      guardTorso: new THREE.BoxGeometry(0.48, 0.44, 0.3),
+      guardCore: new THREE.BoxGeometry(0.22, 0.18, 0.32),
+      guardHead: new THREE.BoxGeometry(0.35, 0.28, 0.31),
+      guardVisor: new THREE.BoxGeometry(0.3, 0.11, 0.18),
+      guardBeacon: new THREE.SphereGeometry(0.085, 10, 10),
       guardArm: (() => {
-        const g = new THREE.BoxGeometry(0.12, 0.33, 0.12);
+        const g = new THREE.BoxGeometry(0.13, 0.34, 0.13);
         g.translate(0, -0.14, 0);
         return g;
       })(),
       guardLeg: (() => {
-        const g = new THREE.BoxGeometry(0.15, 0.32, 0.16);
+        const g = new THREE.BoxGeometry(0.16, 0.33, 0.17);
         g.translate(0, -0.15, 0);
         return g;
       })(),
-      guardGoldMini: new THREE.OctahedronGeometry(0.18, 0)
+      guardGoldMini: new THREE.OctahedronGeometry(0.19, 0)
     };
 
     this.materials = {
+      // 절차적 벽돌 텍스처 + 요철 범프맵 적용 (낮은 금속성으로 색감과 줄눈이 선명하게 유지)
       brick: new THREE.MeshStandardMaterial({
+        map: this.brickTextures.colorMap,
+        bumpMap: this.brickTextures.bumpMap,
+        bumpScale: 0.075,
+        roughness: 0.54,
+        metalness: 0.18
+      }),
+      brickTopDeck: new THREE.MeshStandardMaterial({
         color: this.activeTheme.brickHex,
-        roughness: 0.42,
-        metalness: 0.48
+        emissive: this.activeTheme.brickEdgeHex,
+        emissiveIntensity: 0.16,
+        roughness: 0.38,
+        metalness: 0.25
       }),
       brickTrim: new THREE.MeshStandardMaterial({
         color: this.activeTheme.brickEdgeHex,
         emissive: this.activeTheme.brickEdgeHex,
-        emissiveIntensity: 0.85,
+        emissiveIntensity: 0.72,
         roughness: 0.25,
-        metalness: 0.3
+        metalness: 0.25
+      }),
+      // 멀쩡한 벽돌끼리 경계가 또렷하게 구분되도록 은은한 네온 외곽선 추가
+      brickOutline: new THREE.LineBasicMaterial({
+        color: this.activeTheme.brickEdgeHex,
+        transparent: true,
+        opacity: 0.26
       }),
       holeOutline: new THREE.LineBasicMaterial({
         color: this.activeTheme.primaryHex,
         transparent: true,
-        opacity: 0.6
+        opacity: 0.78
       }),
       holeWarnOutline: new THREE.LineBasicMaterial({
         color: 0xfbbf24,
         transparent: true,
-        opacity: 0.95
+        opacity: 0.98
       }),
       holeFill: new THREE.MeshBasicMaterial({
         color: this.activeTheme.primaryHex,
         transparent: true,
-        opacity: 0.36
+        opacity: 0.42
       }),
+      // 땅 파기 조준 미리보기 프레임 재질
+      digPreviewEdge: new THREE.LineBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.92
+      }),
+      digPreviewFill: new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.16,
+        depthWrite: false
+      }),
+      // 산업용 티타늄 장갑 기반암 (@) — 벽돌과 확실히 구분되는 리벳 금속 질감
       solid: new THREE.MeshStandardMaterial({
-        color: this.activeTheme.solidHex,
-        roughness: 0.35,
-        metalness: 0.82
+        map: this.solidTextures.colorMap,
+        bumpMap: this.solidTextures.bumpMap,
+        bumpScale: 0.085,
+        roughness: 0.38,
+        metalness: 0.42
       }),
-      solidPlate: new THREE.MeshStandardMaterial({
-        color: 0x0f172a,
-        roughness: 0.5,
-        metalness: 0.9
+      solidOutline: new THREE.LineBasicMaterial({
+        color: 0xcbd5e1,
+        transparent: true,
+        opacity: 0.34
       }),
       ladder: new THREE.MeshStandardMaterial({
         color: this.activeTheme.ladderHex,
         emissive: this.activeTheme.primaryHex,
-        emissiveIntensity: 0.22,
-        roughness: 0.3,
-        metalness: 0.78
+        emissiveIntensity: 0.34,
+        roughness: 0.28,
+        metalness: 0.55
       }),
       escapeLadder: new THREE.MeshStandardMaterial({
         color: this.activeTheme.escapeHex,
         emissive: this.activeTheme.escapeHex,
-        emissiveIntensity: 1.05,
+        emissiveIntensity: 1.15,
         roughness: 0.2,
-        metalness: 0.5
+        metalness: 0.4
       }),
       rope: new THREE.MeshStandardMaterial({
         color: this.activeTheme.ropeHex,
         emissive: this.activeTheme.ropeHex,
-        emissiveIntensity: 0.9,
-        roughness: 0.2,
-        metalness: 0.35
+        emissiveIntensity: 0.95,
+        roughness: 0.22,
+        metalness: 0.3
       }),
       gold: new THREE.MeshStandardMaterial({
         color: 0xfde047,
         emissive: 0xf59e0b,
-        emissiveIntensity: 0.78,
-        roughness: 0.18,
-        metalness: 0.88
+        emissiveIntensity: 0.82,
+        roughness: 0.16,
+        metalness: 0.72
       }),
       goldHalo: new THREE.MeshBasicMaterial({
         color: 0xfef08a,
         transparent: true,
-        opacity: 0.65
+        opacity: 0.72
       }),
       spawnPad: new THREE.MeshBasicMaterial({
-        color: 0xf43f5e,
+        color: 0xfb7185,
         transparent: true,
-        opacity: 0.28,
+        opacity: 0.35,
         side: THREE.DoubleSide
       }),
+      // 고시인성 적(Guard) 드론 아머 — 어두운 배경에서도 단번에 눈에 띄는 크림슨 + 실버
       guardArmor: new THREE.MeshStandardMaterial({
-        color: 0x3f1d2b,
-        roughness: 0.38,
-        metalness: 0.65
+        color: 0xd9264b,
+        emissive: 0x4c091a,
+        emissiveIntensity: 0.45,
+        roughness: 0.32,
+        metalness: 0.28
       }),
       guardCore: new THREE.MeshStandardMaterial({
-        color: 0xff3e6c,
+        color: 0xff6b8b,
         emissive: 0xff2255,
-        emissiveIntensity: 1.05,
+        emissiveIntensity: 1.2,
         roughness: 0.2,
-        metalness: 0.4
+        metalness: 0.3
       }),
       guardVisor: new THREE.MeshStandardMaterial({
-        color: 0xfb7185,
-        emissive: 0xff3b5c,
-        emissiveIntensity: 1.25,
+        color: 0xfef08a,
+        emissive: 0xff5533,
+        emissiveIntensity: 1.35,
         roughness: 0.15,
-        metalness: 0.8
+        metalness: 0.5
       }),
       guardLimb: new THREE.MeshStandardMaterial({
-        color: 0x1e293b,
-        roughness: 0.48,
-        metalness: 0.65
+        color: 0x94a3b8,
+        roughness: 0.36,
+        metalness: 0.45
+      }),
+      guardBeaconAlert: new THREE.MeshBasicMaterial({
+        color: 0xff3b5c
+      }),
+      guardBeaconTrapped: new THREE.MeshBasicMaterial({
+        color: 0xfacc15
       })
     };
   }
@@ -683,31 +1010,31 @@ class LodeRunnerEngine {
     backWall.receiveShadow = true;
     this.backdropGroup.add(backWall);
 
-    // 좌/우 볼트 프레임 기둥
-    const pillarGeo = new THREE.BoxGeometry(0.45, ROWS + 1.5, 1.4);
+    // 좌/우 볼트 프레임 기둥 (시야를 가리지 않는 슬림 아키텍처 레일)
+    const pillarGeo = new THREE.BoxGeometry(0.2, ROWS + 0.6, 0.55);
     this.pillarMat = new THREE.MeshStandardMaterial({
       color: this.activeTheme.primaryHex,
       emissive: this.activeTheme.primaryHex,
-      emissiveIntensity: 0.55,
-      roughness: 0.3,
-      metalness: 0.7
+      emissiveIntensity: 0.28,
+      roughness: 0.35,
+      metalness: 0.45
     });
 
     const leftPillar = new THREE.Mesh(pillarGeo, this.pillarMat);
-    leftPillar.position.set(toWorldX(-0.85), 0, -0.2);
+    leftPillar.position.set(toWorldX(-0.72), 0, -0.35);
     const rightPillar = new THREE.Mesh(pillarGeo, this.pillarMat);
-    rightPillar.position.set(toWorldX(COLS - 0.15), 0, -0.2);
+    rightPillar.position.set(toWorldX(COLS - 0.28), 0, -0.35);
     this.backdropGroup.add(leftPillar, rightPillar);
 
     // 하단 기반암 플랫폼 받침대
-    const deckGeo = new THREE.BoxGeometry(COLS + 4, 1.2, 4.8);
+    const deckGeo = new THREE.BoxGeometry(COLS + 2.4, 0.9, 3.6);
     const deckMat = new THREE.MeshStandardMaterial({
-      color: 0x0b1222,
-      roughness: 0.7,
-      metalness: 0.6
+      color: 0x1a2842,
+      roughness: 0.58,
+      metalness: 0.32
     });
     const deck = new THREE.Mesh(deckGeo, deckMat);
-    deck.position.set(0, toWorldY(ROWS) - 0.1, -0.4);
+    deck.position.set(0, toWorldY(ROWS) - 0.05, -0.4);
     deck.receiveShadow = true;
     this.backdropGroup.add(deck);
 
@@ -846,7 +1173,25 @@ class LodeRunnerEngine {
   }
 
   /**
-   * 5개 챕터 컬러 테마를 씬 머티리얼 및 CSS 변수(--theme-accent)에 즉시 반영
+   * 4-B. 실시간 땅 파기 대상 벽돌 조준 프레임 (플레이어가 파기 가능 블록을 한눈에 인지)
+   */
+  _initDigPreview() {
+    const group = new THREE.Group();
+    const outline = new THREE.LineSegments(
+      this.geometries.brickEdge,
+      this.materials.digPreviewEdge
+    );
+    outline.scale.setScalar(1.03);
+    const fill = new THREE.Mesh(this.geometries.brickCore, this.materials.digPreviewFill);
+    fill.scale.setScalar(1.01);
+    group.add(outline, fill);
+    group.visible = false;
+    this.digPreviewGroup = group;
+    this.scene.add(group);
+  }
+
+  /**
+   * 5개 챕터 컬러 테마를 씬 머티리얼, 절차적 텍스처 및 CSS 변수(--theme-accent)에 즉시 반영
    */
   applyTheme(theme) {
     this.activeTheme = theme;
@@ -857,12 +1202,32 @@ class LodeRunnerEngine {
     this.rimLight.color.setHex(theme.primaryHex);
     this.playerLight.color.setHex(theme.lightHex);
 
-    this.materials.brick.color.setHex(theme.brickHex);
+    // 벽돌/기반암 절차적 텍스처 재생성 및 이전 리소스 해제
+    if (this.brickTextures) {
+      this.brickTextures.colorMap.dispose();
+      this.brickTextures.bumpMap.dispose();
+    }
+    this.brickTextures = createBrickTextures(theme);
+    this.materials.brick.map = this.brickTextures.colorMap;
+    this.materials.brick.bumpMap = this.brickTextures.bumpMap;
+    this.materials.brick.needsUpdate = true;
+
+    if (this.solidTextures) {
+      this.solidTextures.colorMap.dispose();
+      this.solidTextures.bumpMap.dispose();
+    }
+    this.solidTextures = createSolidTextures(theme);
+    this.materials.solid.map = this.solidTextures.colorMap;
+    this.materials.solid.bumpMap = this.solidTextures.bumpMap;
+    this.materials.solid.needsUpdate = true;
+
+    this.materials.brickTopDeck.color.setHex(theme.brickHex);
+    this.materials.brickTopDeck.emissive.setHex(theme.brickEdgeHex);
     this.materials.brickTrim.color.setHex(theme.brickEdgeHex);
     this.materials.brickTrim.emissive.setHex(theme.brickEdgeHex);
+    this.materials.brickOutline.color.setHex(theme.brickEdgeHex);
     this.materials.holeOutline.color.setHex(theme.primaryHex);
     this.materials.holeFill.color.setHex(theme.primaryHex);
-    this.materials.solid.color.setHex(theme.solidHex);
     this.materials.ladder.color.setHex(theme.ladderHex);
     this.materials.ladder.emissive.setHex(theme.primaryHex);
     this.materials.escapeLadder.color.setHex(theme.escapeHex);
@@ -914,6 +1279,7 @@ class LodeRunnerEngine {
     this.stageEnded = false;
     this.paused = false;
     this.fallSoundPlayed = false;
+    this.introGraceTimer = STAGE_INTRO_GRACE;
 
     // 테마 적용 (사용자가 수동 미리보기 중이면 해당 테마 유지, 아니면 스테이지 기본 챕터 적용)
     const theme =
@@ -1013,14 +1379,26 @@ class LodeRunnerEngine {
     const group = new THREE.Group();
     group.position.set(wx, wy, 0);
 
+    // 1) 절차적 3D 조적 벽돌 본체
     const core = new THREE.Mesh(this.geometries.brickCore, this.materials.brick);
     core.castShadow = true;
     core.receiveShadow = true;
     group.add(core);
 
+    // 2) 밟을 수 있는 플랫폼 상단 데크 캡
+    const topDeck = new THREE.Mesh(this.geometries.brickTopDeck, this.materials.brickTopDeck);
+    topDeck.position.set(0, 0.45, 0);
+    topDeck.receiveShadow = true;
+    group.add(topDeck);
+
+    // 3) 전면 상단 네온 립 하이라이트
     const topTrim = new THREE.Mesh(this.geometries.brickTrim, this.materials.brickTrim);
-    topTrim.position.set(0, 0.34, 0.45);
+    topTrim.position.set(0, 0.4, 0.46);
     group.add(topTrim);
+
+    // 4) 인접 벽돌끼리 또렷하게 구분되는 입체 윤곽선
+    const outline = new THREE.LineSegments(this.geometries.brickEdge, this.materials.brickOutline);
+    group.add(outline);
 
     return group;
   }
@@ -1034,8 +1412,8 @@ class LodeRunnerEngine {
     cube.receiveShadow = true;
     group.add(cube);
 
-    const plate = new THREE.Mesh(this.geometries.solidCap, this.materials.solidPlate);
-    group.add(plate);
+    const outline = new THREE.LineSegments(this.geometries.solidEdge, this.materials.solidOutline);
+    group.add(outline);
 
     return group;
   }
@@ -1174,12 +1552,29 @@ class LodeRunnerEngine {
     this._checkGoldPickup();
 
     // 4) 적(Guard) AI 거리 필드 갱신 (0.16초 주기) 및 가드 이동·함정 처리
-    this.aiFieldTimer -= dt;
-    if (this.aiFieldTimer <= 0) {
-      this._rebuildAiDistanceField();
-      this.aiFieldTimer = 0.16;
+    // 스테이지 시작 직후 플레이어가 첫 이동/파기 조작을 하거나 최대 5초가 지날 때까지 가드 대기
+    const moveNow = this.input.getMovement();
+    const playerActed =
+      moveNow.left ||
+      moveNow.right ||
+      moveNow.up ||
+      moveNow.down ||
+      this.player.state === 'DIG' ||
+      this.dugHoles.size > 0;
+    if (playerActed && this.introGraceTimer > 0.35) {
+      this.introGraceTimer = 0.35;
     }
-    this._updateGuards(dt);
+
+    if (this.introGraceTimer > 0) {
+      this.introGraceTimer = Math.max(0, this.introGraceTimer - dt);
+    } else {
+      this.aiFieldTimer -= dt;
+      if (this.aiFieldTimer <= 0) {
+        this._rebuildAiDistanceField();
+        this.aiFieldTimer = 0.16;
+      }
+      this._updateGuards(dt);
+    }
 
     // 5) 플레이어-가드 접촉 판정
     this._checkGuardCatchPlayer();
@@ -1381,22 +1776,28 @@ class LodeRunnerEngine {
   }
 
   /**
-   * 땅 파기 시도 (좌: dir=-1, 우: dir=+1)
+   * 특정 방향(dir: -1 좌, +1 우) 대각선 아래 벽돌을 현재 팔 수 있는지 판정하고 좌표를 반환
    */
-  _tryDig(dir) {
+  _getDigTarget(dir) {
     const p = this.player;
     if (p.state === 'FALL' || p.state === 'DIG' || p.state === 'ROPE') {
-      return false;
+      return null;
     }
 
     const baseCol = Math.round(p.x);
     const baseRow = Math.round(p.y);
+    // 발밑 지지 확인 (플랫폼 가장자리 미세 오차 허용)
+    const hasStandingSupport =
+      this._hasSupportUnder(baseCol, baseRow) ||
+      this._isClimbableLadder(baseCol, baseRow);
+    if (!hasStandingSupport) return null;
+
     const tc = baseCol + dir;
     const tr = baseRow + 1;
 
-    if (!this._isInBounds(tc, tr)) return false;
-    if (this.grid[tr][tc] !== TILE.BRICK) return false;
-    if (this._isDug(tc, tr)) return false;
+    if (!this._isInBounds(tc, tr)) return null;
+    if (this.grid[tr][tc] !== TILE.BRICK) return null;
+    if (this._isDug(tc, tr)) return null;
 
     // 대상 벽돌 바로 위 칸(tc, tr - 1)이 막혀 있거나 사다리/금괴가 있으면 팔 수 없음
     const aboveRow = tr - 1;
@@ -1405,8 +1806,21 @@ class LodeRunnerEngine {
       this._isClimbableLadder(tc, aboveRow) ||
       this._hasGoldAt(tc, aboveRow)
     ) {
-      return false;
+      return null;
     }
+
+    return { baseCol, tc, tr };
+  }
+
+  /**
+   * 땅 파기 시도 (좌: dir=-1, 우: dir=+1)
+   */
+  _tryDig(dir) {
+    const p = this.player;
+    const target = this._getDigTarget(dir);
+    if (!target) return false;
+
+    const { baseCol, tc, tr } = target;
 
     // 발밑 안전 보정: 플레이어가 구멍 경계에 걸려 같이 빠지지 않도록 현 열 중심으로 살짝 보정
     p.x = THREE.MathUtils.lerp(p.x, baseCol, 0.72);
@@ -1645,8 +2059,16 @@ class LodeRunnerEngine {
     bodyGroup.add(head);
 
     const visor = new THREE.Mesh(this.geometries.guardVisor, this.materials.guardVisor);
-    visor.position.set(0.04, 0.4, 0.1);
+    visor.position.set(0.04, 0.4, 0.11);
     bodyGroup.add(visor);
+
+    // 머리 위 상태 경보등 (추격 중: 붉은색 / 구멍에 갇힘: 노란 경고등)
+    const beaconMesh = new THREE.Mesh(
+      this.geometries.guardBeacon,
+      this.materials.guardBeaconAlert
+    );
+    beaconMesh.position.set(0, 0.59, 0);
+    bodyGroup.add(beaconMesh);
 
     const leftArmPivot = new THREE.Group();
     leftArmPivot.position.set(-0.29, 0.21, 0);
@@ -1678,7 +2100,7 @@ class LodeRunnerEngine {
 
     // 금괴 소지 시 머리 위에 떠 있는 미니 금괴 표시
     const goldCarryMesh = new THREE.Mesh(this.geometries.guardGoldMini, this.materials.gold);
-    goldCarryMesh.position.set(0, 0.72, 0);
+    goldCarryMesh.position.set(0, 0.78, 0);
     goldCarryMesh.visible = false;
     bodyGroup.add(goldCarryMesh);
 
@@ -1691,7 +2113,8 @@ class LodeRunnerEngine {
       rightArmPivot,
       leftLegPivot,
       rightLegPivot,
-      goldCarryMesh
+      goldCarryMesh,
+      beaconMesh
     };
   }
 
@@ -2204,6 +2627,16 @@ class LodeRunnerEngine {
         gm.rightArmPivot.rotation.x = -0.1;
       }
 
+      if (gm.beaconMesh) {
+        if (guard.state === 'TRAPPED') {
+          gm.beaconMesh.material = this.materials.guardBeaconTrapped;
+          gm.beaconMesh.scale.setScalar(1.0 + Math.sin(ph * 1.6) * 0.25);
+        } else {
+          gm.beaconMesh.material = this.materials.guardBeaconAlert;
+          gm.beaconMesh.scale.setScalar(1.0);
+        }
+      }
+
       if (gm.goldCarryMesh.visible) {
         gm.goldCarryMesh.rotation.y += 0.08;
       }
@@ -2565,6 +2998,22 @@ class LodeRunnerEngine {
       pm.bodyGroup.position.y = Math.sin(ph) * 0.025;
     }
 
+    // 실시간 땅 파기 조준 미리보기 동기화 (바라보는 방향 우선, 불가능하면 반대쪽 확인)
+    if (this.digPreviewGroup) {
+      if (this.paused || this.stageEnded) {
+        this.digPreviewGroup.visible = false;
+      } else {
+        const primaryDir = p.facing >= 0 ? 1 : -1;
+        const target = this._getDigTarget(primaryDir) || this._getDigTarget(-primaryDir);
+        if (target) {
+          this.digPreviewGroup.visible = true;
+          this.digPreviewGroup.position.set(toWorldX(target.tc), toWorldY(target.tr), 0.02);
+        } else {
+          this.digPreviewGroup.visible = false;
+        }
+      }
+    }
+
     // 상태 토스트 자동 페이드 아웃
     if (this.statusTimer > 0) {
       this.statusTimer = Math.max(0, this.statusTimer - dt);
@@ -2579,15 +3028,16 @@ class LodeRunnerEngine {
     const py = toWorldY(this.player.y);
 
     if (this.cameraMode === '3d') {
+      // 전체 28×16 보드와 좌우 경계 기둥이 어떤 위치에서도 잘리지 않는 디오라마 3D 시점
       return {
-        targetPos: new THREE.Vector3(px * 0.62, py * 0.45 + 4.4, Math.min(this.fitZ * 0.68, 16.5)),
-        lookAt: new THREE.Vector3(px * 0.72 + this.player.facing * 1.1, py * 0.55 - 0.3, 0)
+        targetPos: new THREE.Vector3(px * 0.14, py * 0.14 + 2.3, this.fitZ * 1.07),
+        lookAt: new THREE.Vector3(px * 0.08, py * 0.08 - 0.1, 0)
       };
     }
 
     return {
-      targetPos: new THREE.Vector3(px * 0.12, py * 0.08 + 0.25, this.fitZ),
-      lookAt: new THREE.Vector3(px * 0.05, py * 0.04, 0)
+      targetPos: new THREE.Vector3(px * 0.1, py * 0.07 + 0.2, this.fitZ),
+      lookAt: new THREE.Vector3(px * 0.04, py * 0.03, 0)
     };
   }
 
