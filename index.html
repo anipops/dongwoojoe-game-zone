@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- 노치·홈 인디케이터 영역까지 안전하게 대응하기 위한 viewport-fit=cover 설정 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      name="description"
+      content="game.dongwoojoe.com — PC와 스마트폰에서 바로 즐기는 Three.js 기반 모던 네온 웹 게임 허브"
+    />
+    <title>JOE'S GAME ZONE | game.dongwoojoe.com</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23060913'/%3E%3Crect x='4' y='4' width='56' height='56' rx='11' fill='none' stroke='%2300f0ff' stroke-width='3'/%3E%3Ctext x='32' y='42' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='26' fill='%2300f0ff'%3EJZ%3C/text%3E%3C/svg%3E"
+    />
+
+    <!-- 공용 디자인 시스템 및 로컬 저장/오디오 모듈 (file:// 호환 클래식 스크립트) -->
+    <link rel="stylesheet" href="./shared/hub.css" />
+    <script src="./shared/storage.js"></script>
+    <script src="./shared/audio.js"></script>
+  </head>
+  <body>
+    <!-- 은은한 배경 사이버 그리드 장식 레이어 -->
+    <div class="bg-grid-overlay" aria-hidden="true"></div>
+
+    <!-- 상단 고정 글래스 헤더 -->
+    <header class="site-header">
+      <div class="header-inner">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">JZ</div>
+          <div>
+            <p class="brand-title">JOE'S GAME ZONE</p>
+            <span class="brand-domain">game.dongwoojoe.com</span>
+          </div>
+        </div>
+
+        <nav class="header-actions" aria-label="허브 전역 메뉴">
+          <a
+            class="btn btn-ghost"
+            href="https://dongwoojoe.com"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            dongwoojoe.com 메인 <span aria-hidden="true">↗</span>
+          </a>
+          <button
+            type="button"
+            id="sound-toggle-btn"
+            class="btn btn-ghost"
+            aria-pressed="true"
+          >
+            <span id="sound-toggle-icon" aria-hidden="true">🔊</span>
+            <span id="sound-toggle-label">사운드 ON</span>
+          </button>
+          <button type="button" id="open-about-btn" class="btn btn-ghost">
+            소개
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <!-- 메인 로비 본문 -->
+    <main class="hub-main">
+      <!-- 히어로 안내 패널 -->
+      <section class="hero-panel" aria-labelledby="hero-heading">
+        <div class="hero-eyebrow">
+          <span aria-hidden="true">⚡</span>
+          <span>MODERN 3D ARCADE HUB · PC &amp; MOBILE READY</span>
+        </div>
+        <h1 id="hero-heading" class="hero-title">
+          브라우저에서 바로 즐기는 네온 3D 아케이드 로비
+        </h1>
+        <p class="hero-desc">
+          별도 설치나 로그인 없이 PC 키보드와 스마트폰 멀티터치 게임패드로 바로 플레이할 수 있는
+          웹 게임 컬렉션입니다. 최고 점수와 스테이지 클리어 기록은 내 브라우저에 안전하게 저장됩니다.
+        </p>
+
+        <!-- GameStorage에서 실시간으로 채워지는 요약 배지 -->
+        <div class="stats-strip" id="stats-strip" aria-live="polite">
+          <div class="stat-chip">
+            <span>등록 게임</span>
+            <strong id="stat-games">2</strong>
+          </div>
+          <div class="stat-chip">
+            <span>총 클리어 스테이지</span>
+            <strong id="stat-cleared">0</strong>
+          </div>
+          <div class="stat-chip">
+            <span>최고 기록</span>
+            <strong id="stat-highscore">0</strong>
+          </div>
+        </div>
+      </section>
+
+      <!-- 실시간 검색 & 카테고리 필터 바 -->
+      <section aria-label="게임 검색 및 분류">
+        <div class="toolbar">
+          <div class="search-box">
+            <span class="search-icon" aria-hidden="true">🔍</span>
+            <label for="game-search" class="sr-only">게임 이름이나 태그 검색</label>
+            <input
+              id="game-search"
+              class="search-input"
+              type="search"
+              placeholder="게임 이름, 태그, 설명 검색..."
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="filter-group" role="group" aria-label="카테고리 필터">
+            <button
+              type="button"
+              class="btn filter-btn"
+              data-category="all"
+              aria-pressed="true"
+            >
+              전체
+            </button>
+            <button
+              type="button"
+              class="btn filter-btn"
+              data-category="puzzle-action"
+              aria-pressed="false"
+            >
+              퍼즐 액션
+            </button>
+            <button
+              type="button"
+              class="btn filter-btn"
+              data-category="full-3d"
+              aria-pressed="false"
+            >
+              풀 3D
+            </button>
+          </div>
+        </div>
+
+        <!-- 게임 카드 그리드 (JS가 games.json 또는 내장 폴백 데이터로 렌더링) -->
+        <div id="game-grid" class="game-grid" aria-live="polite"></div>
+      </section>
+    </main>
+
+    <!-- 하단 푸터 -->
+    <footer class="site-footer">
+      <span>© 2026 JOE'S GAME ZONE · Pure HTML/CSS/JS + Three.js + Web Audio API</span>
+      <span>
+        메인 사이트:
+        <a href="https://dongwoojoe.com" target="_blank" rel="noopener noreferrer">
+          dongwoojoe.com
+        </a>
+      </span>
+    </footer>
+
+    <!-- 네이티브 <dialog>: Game Zone 소개 모달 (Modern Web Guidance 준수: h1 제목, role/aria-modal 생략) -->
+    <dialog id="about-dialog" closedby="any" aria-labelledby="about-title">
+      <div class="dialog-head">
+        <h1 id="about-title" class="dialog-title">JOE'S GAME ZONE 소개</h1>
+        <form method="dialog">
+          <button type="submit" class="btn btn-ghost" aria-label="소개 창 닫기">
+            닫기
+          </button>
+        </form>
+      </div>
+      <div class="dialog-body">
+        <p>
+          <strong>game.dongwoojoe.com</strong>은 고전 명작 게임을 현대적인 Three.js 3D 그래픽과
+          Web Audio API 신스 사운드로 재해석해 누구나 무료로 즐길 수 있도록 만든 정적 웹 게임 허브입니다.
+        </p>
+        <ul>
+          <li>
+            <strong>아키텍처 확장성:</strong> <code>games.json</code>에 새 게임 메타데이터를
+            한 줄 추가하면 메인 로비에 자동으로 새 게임 카드가 표시됩니다.
+          </li>
+          <li>
+            <strong>프라이버시 우선 로컬 저장:</strong> 서버로 개인정보를 전송하지 않으며
+            <code>localStorage</code>에 점수 및 클리어 진행률을 저장합니다.
+          </li>
+          <li>
+            <strong>PC · 모바일 완벽 대응:</strong> 키보드 조작과 터치 기기용 멀티터치 게임패드를
+            모두 지원합니다.
+          </li>
+        </ul>
+      </div>
+      <div class="dialog-foot">
+        <form method="dialog">
+          <button type="submit" class="btn btn-primary" autofocus>확인</button>
+        </form>
+      </div>
+    </dialog>
+
+    <!-- 네이티브 <dialog>: 선택한 게임 조작법 모달 -->
+    <dialog id="controls-dialog" closedby="any" aria-labelledby="controls-title">
+      <div class="dialog-head">
+        <h1 id="controls-title" class="dialog-title">조작법 안내</h1>
+        <form method="dialog">
+          <button type="submit" class="btn btn-ghost" aria-label="조작법 창 닫기">
+            닫기
+          </button>
+        </form>
+      </div>
+      <div class="dialog-body" id="controls-dialog-body"></div>
+      <div class="dialog-foot">
+        <form method="dialog">
+          <button type="submit" class="btn btn-primary" autofocus>닫기</button>
+        </form>
+      </div>
+    </dialog>
+
+    <script>
+      /**
+       * 로비 허브 프론트엔드 컨트롤러
+       * ----------------------------------------------------------------------
+       * - http(s):// 환경에서는 ./games.json을 fetch하여 최신 게임 목록을 로드하고,
+       *   file:// 직접 실행 등으로 fetch가 차단되면 내장 FALLBACK_DATA를 사용합니다.
+       * - Modern Web Guidance에 따라 Safari 등 closedby="any" 미지원 브라우저용
+       *   pointerdown/pointerup 바깥 영역 닫기 폴백을 포함합니다.
+       */
+      (function () {
+        'use strict';
+
+        /** file:// 로컬 열기에서도 동일하게 작동하도록 내장한 폴백 게임 데이터 */
+        var FALLBACK_DATA = {
+          games: [
+            {
+              id: 'lode-runner',
+              number: '01',
+              title: 'Lode Runner 3D: Neon Vault',
+              subtitle: 'Three.js 시네마틱 3D 클래식 퍼즐 액션',
+              category: 'puzzle-action',
+              categoryLabel: '퍼즐 액션',
+              status: 'playable',
+              badge: 'PLAYABLE · 150 STAGES',
+              href: './games/lode-runner/index.html',
+              totalStages: 150,
+              accent: '#00f0ff',
+              tags: ['Three.js 3D', '150 스테이지', 'PC & 모바일'],
+              description:
+                '입체 3D 네온 볼트에서 추적해 오는 가드를 레이저 함정에 가두고 머리 위를 밟고 건너며 150단계의 금괴를 회수하세요. 2.5D 정면 시점과 입체 3D 추적 시점을 실시간으로 전환할 수 있습니다.',
+              controls: {
+                pc: [
+                  '이동 / 사다리 / 로프: 방향키 또는 W A S D',
+                  '왼쪽 땅 파기: Z 또는 Q',
+                  '오른쪽 땅 파기: X 또는 E',
+                  '카메라 시점 전환 (2.5D ↔ 3D): V',
+                  '일시정지 / 재시작: P / R'
+                ],
+                mobile: [
+                  '좌측 반투명 D-Pad: 상하좌우 이동 (손가락 드래그 연속 전환 지원)',
+                  '우측 DIG L / DIG R 버튼: 좌·우 대각선 아래 벽돌 레이저 굴착',
+                  '상단 HUD 버튼: 카메라 시점 전환, 챕터 컬러 테마 미리보기, 스테이지 이동'
+                ]
+              }
+            },
+            {
+              id: 'lode-runner-cube-3d',
+              number: '02',
+              title: 'Lode Runner: Cube 3D',
+              subtitle: '6면 입체 큐브를 탐험하는 풀 3D 에디션',
+              category: 'full-3d',
+              categoryLabel: '풀 3D',
+              status: 'coming-soon',
+              badge: 'COMING SOON · 2호 게임 예정',
+              href: null,
+              totalStages: 100,
+              accent: '#a855f7',
+              tags: ['Full 3D', '큐브 중력 전환', '2호 게임 예정'],
+              description:
+                '하나의 평면을 넘어 거대한 3D 큐브의 6면을 회전하며 탐험하는 차세대 풀 3D 퍼즐 액션 프로젝트입니다. 1호 게임 완성 후 순차적으로 공개됩니다.',
+              controls: {
+                pc: [
+                  '이동 및 큐브 모서리 전환: 방향키 / W A S D',
+                  '큐브 시점 자유 회전: 마우스 드래그 또는 Q / E',
+                  '땅 파기: Space / Z / X'
+                ],
+                mobile: [
+                  '좌측 조이스틱 패드: 3D 이동 및 모서리 넘기',
+                  '화면 스와이프: 큐브 카메라 회전',
+                  '우측 액션 버튼: 레이저 굴착'
+                ]
+              }
+            }
+          ]
+        };
+
+        var state = {
+          games: FALLBACK_DATA.games.slice(),
+          category: 'all',
+          query: ''
+        };
+
+        var gridEl = document.getElementById('game-grid');
+        var searchInputEl = document.getElementById('game-search');
+        var filterBtns = Array.prototype.slice.call(document.querySelectorAll('.filter-btn'));
+        var soundBtn = document.getElementById('sound-toggle-btn');
+        var soundIcon = document.getElementById('sound-toggle-icon');
+        var soundLabel = document.getElementById('sound-toggle-label');
+        var aboutDialog = document.getElementById('about-dialog');
+        var openAboutBtn = document.getElementById('open-about-btn');
+        var controlsDialog = document.getElementById('controls-dialog');
+        var controlsTitle = document.getElementById('controls-title');
+        var controlsBody = document.getElementById('controls-dialog-body');
+
+        /**
+         * closedby="any" 미지원 브라우저(예: Safari)를 위한 라이트 디스미스 폴백
+         * - pointerdown과 pointerup이 모두 다이얼로그 바깥 영역일 때만 닫습니다.
+         */
+        function installDialogLightDismissFallback(dialog) {
+          if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
+          var pressedOutside = false;
+          function isOutside(e) {
+            var rect = dialog.getBoundingClientRect();
+            return (
+              e.clientX < rect.left ||
+              e.clientX > rect.right ||
+              e.clientY < rect.top ||
+              e.clientY > rect.bottom
+            );
+          }
+          dialog.addEventListener('pointerdown', function (e) {
+            pressedOutside = isOutside(e);
+          });
+          dialog.addEventListener('pointerup', function (e) {
+            if (pressedOutside && isOutside(e)) {
+              dialog.close();
+            }
+            pressedOutside = false;
+          });
+        }
+
+        installDialogLightDismissFallback(aboutDialog);
+        installDialogLightDismissFallback(controlsDialog);
+
+        // 다이얼로그 close 시 returnValue 초기화 (오래된 값 잔존 방지)
+        [aboutDialog, controlsDialog].forEach(function (dlg) {
+          dlg.addEventListener('close', function () {
+            dlg.returnValue = '';
+          });
+        });
+
+        /** 사운드 토글 버튼 UI 동기화 */
+        function syncSoundButton() {
+          var muted = window.GameAudio ? window.GameAudio.isMuted() : false;
+          soundBtn.setAttribute('aria-pressed', String(!muted));
+          soundIcon.textContent = muted ? '🔇' : '🔊';
+          soundLabel.textContent = muted ? '사운드 OFF' : '사운드 ON';
+        }
+
+        soundBtn.addEventListener('click', function () {
+          if (window.GameAudio) {
+            window.GameAudio.toggleMute();
+          }
+          syncSoundButton();
+        });
+
+        openAboutBtn.addEventListener('click', function () {
+          if (window.GameAudio) {
+            window.GameAudio.unlock();
+            window.GameAudio.playClick();
+          }
+          aboutDialog.showModal();
+        });
+
+        /** 게임 카드별 커스텀 네온 SVG 아트워크 생성 */
+        function buildCardArtwork(game) {
+          if (game.id === 'lode-runner') {
+            return (
+              '<svg viewBox="0 0 320 180" role="img" aria-label="Lode Runner 3D 네온 볼트 미리보기">' +
+              '<defs>' +
+              '<linearGradient id="lr-bg" x1="0" y1="0" x2="1" y2="1">' +
+              '<stop offset="0%" stop-color="#041224"/><stop offset="100%" stop-color="#091e3a"/>' +
+              '</linearGradient>' +
+              '<linearGradient id="lr-gold" x1="0" y1="0" x2="0" y2="1">' +
+              '<stop offset="0%" stop-color="#fde047"/><stop offset="100%" stop-color="#f59e0b"/>' +
+              '</linearGradient>' +
+              '</defs>' +
+              '<rect width="320" height="180" fill="url(#lr-bg)"/>' +
+              '<g stroke="#0ea5e9" stroke-opacity="0.22" stroke-width="1">' +
+              '<path d="M0 36H320M0 72H320M0 108H320M0 144H320"/>' +
+              '<path d="M40 0V180M80 0V180M120 0V180M160 0V180M200 0V180M240 0V180M280 0V180"/>' +
+              '</g>' +
+              '<!-- 3D 네온 벽돌 층 -->' +
+              '<g fill="#0f2942" stroke="#00f0ff" stroke-width="1.5">' +
+              '<rect x="28" y="132" width="38" height="22" rx="3"/>' +
+              '<rect x="70" y="132" width="38" height="22" rx="3"/>' +
+              '<rect x="154" y="132" width="38" height="22" rx="3"/>' +
+              '<rect x="196" y="132" width="38" height="22" rx="3"/>' +
+              '<rect x="238" y="132" width="52" height="22" rx="3"/>' +
+              '<rect x="112" y="78" width="96" height="16" rx="3"/>' +
+              '</g>' +
+              '<!-- 파인 구멍 홀로그램 + 레이저 빔 -->' +
+              '<rect x="112" y="132" width="38" height="22" rx="3" fill="none" stroke="#00f0ff" stroke-dasharray="4 3" stroke-opacity="0.7"/>' +
+              '<line x1="94" y1="112" x2="131" y2="142" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/>' +
+              '<!-- 네온 사다리 & 에너지 로프 -->' +
+              '<g stroke="#38bdf8" stroke-width="2.5">' +
+              '<line x1="212" y1="78" x2="212" y2="132"/><line x1="226" y1="78" x2="226" y2="132"/>' +
+              '<line x1="212" y1="92" x2="226" y2="92"/><line x1="212" y1="106" x2="226" y2="106"/><line x1="212" y1="120" x2="226" y2="120"/>' +
+              '</g>' +
+              '<line x1="40" y1="54" x2="112" y2="54" stroke="#f472b6" stroke-width="3" stroke-linecap="round"/>' +
+              '<!-- 회전하는 3D 금괴와 플레이어 -->' +
+              '<polygon points="160,54 172,62 160,70 148,62" fill="url(#lr-gold)" stroke="#fef08a" stroke-width="1.2"/>' +
+              '<polygon points="264,108 276,116 264,124 252,116" fill="url(#lr-gold)" stroke="#fef08a" stroke-width="1.2"/>' +
+              '<rect x="82" y="102" width="16" height="26" rx="5" fill="#00f0ff"/>' +
+              '<circle cx="90" cy="95" r="7" fill="#e0f2fe"/>' +
+              '</svg>'
+            );
+          }
+
+          return (
+            '<svg viewBox="0 0 320 180" role="img" aria-label="Lode Runner Cube 3D 티저 미리보기">' +
+            '<defs>' +
+            '<linearGradient id="cb-bg" x1="0" y1="0" x2="1" y2="1">' +
+            '<stop offset="0%" stop-color="#130926"/><stop offset="100%" stop-color="#1f113b"/>' +
+            '</linearGradient>' +
+            '</defs>' +
+            '<rect width="320" height="180" fill="url(#cb-bg)"/>' +
+            '<g transform="translate(160 92)" stroke="#a855f7" stroke-width="2" fill="rgba(168,85,247,0.14)">' +
+            '<polygon points="0,-54 54,-24 0,6 -54,-24"/>' +
+            '<polygon points="-54,-24 0,6 0,62 -54,32" fill="rgba(139,92,246,0.22)"/>' +
+            '<polygon points="54,-24 0,6 0,62 54,32" fill="rgba(192,132,252,0.18)"/>' +
+            '</g>' +
+            '<circle cx="160" cy="68" r="7" fill="#fde047"/>' +
+            '</svg>'
+          );
+        }
+
+        /** 안전한 HTML 문자열 이스케이프 */
+        function escapeHtml(str) {
+          return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+        }
+
+        /** 조작법 모달 열기 */
+        function openControlsModal(game) {
+          if (window.GameAudio) {
+            window.GameAudio.unlock();
+            window.GameAudio.playClick();
+          }
+          controlsTitle.textContent = game.title + ' — 조작법';
+          var pcItems = (game.controls && game.controls.pc ? game.controls.pc : [])
+            .map(function (line) {
+              return '<li>' + escapeHtml(line) + '</li>';
+            })
+            .join('');
+          var mobileItems = (game.controls && game.controls.mobile ? game.controls.mobile : [])
+            .map(function (line) {
+              return '<li>' + escapeHtml(line) + '</li>';
+            })
+            .join('');
+
+          controlsBody.innerHTML =
+            '<div class="controls-split">' +
+            '<section class="control-panel"><h2>PC 키보드 조작</h2><ul class="control-list">' +
+            pcItems +
+            '</ul></section>' +
+            '<section class="control-panel"><h2>모바일 터치 조작</h2><ul class="control-list">' +
+            mobileItems +
+            '</ul></section>' +
+            '</div>';
+
+          controlsDialog.showModal();
+        }
+
+        /** 상단 히어로 통계 배지 갱신 */
+        function updateHeroStats() {
+          if (!window.GameStorage) return;
+          var stats = window.GameStorage.getSummaryStats(state.games);
+          document.getElementById('stat-games').textContent = String(stats.totalGames);
+          document.getElementById('stat-cleared').textContent = String(stats.totalClearedStages);
+          document.getElementById('stat-highscore').textContent =
+            stats.topHighScore.toLocaleString('ko-KR');
+        }
+
+        /** 검색/필터 조건에 맞는 게임 카드 및 확장 슬롯 렌더링 */
+        function renderGames() {
+          var q = state.query.trim().toLowerCase();
+          var filtered = state.games.filter(function (game) {
+            var matchCat = state.category === 'all' || game.category === state.category;
+            if (!matchCat) return false;
+            if (!q) return true;
+            var haystack = [
+              game.title,
+              game.subtitle,
+              game.description,
+              game.categoryLabel,
+              (game.tags || []).join(' ')
+            ]
+              .join(' ')
+              .toLowerCase();
+            return haystack.indexOf(q) !== -1;
+          });
+
+          if (filtered.length === 0) {
+            gridEl.innerHTML =
+              '<div class="empty-state">' +
+              '<p>조건에 맞는 게임이 없습니다. 검색어를 지우거나 <strong>전체</strong> 필터를 선택해 주세요.</p>' +
+              '</div>';
+            return;
+          }
+
+          gridEl.innerHTML = '';
+
+          filtered.forEach(function (game) {
+            var progress = window.GameStorage
+              ? window.GameStorage.getGameProgress(game.id, game.totalStages)
+              : { clearedCount: 0, totalStages: game.totalStages, progressPercent: 0, highScore: 0 };
+
+            var card = document.createElement('article');
+            card.className = 'game-card';
+            if (game.accent) {
+              card.style.setProperty('--card-accent', game.accent);
+            }
+
+            var isPlayable = game.status === 'playable' && game.href;
+            var tagsHtml = (game.tags || [])
+              .map(function (tag) {
+                return '<span class="tag-pill">' + escapeHtml(tag) + '</span>';
+              })
+              .join('');
+
+            var actionButtonHtml = isPlayable
+              ? '<a class="btn btn-primary" href="' +
+                escapeHtml(game.href) +
+                '">▶ 플레이하기</a>'
+              : '<button type="button" class="btn" disabled>출시 준비 중</button>';
+
+            card.innerHTML =
+              '<div class="card-media">' +
+              buildCardArtwork(game) +
+              '<span class="card-badge ' +
+              (isPlayable ? '' : 'is-soon') +
+              '">' +
+              escapeHtml(game.badge) +
+              '</span>' +
+              '</div>' +
+              '<header class="card-header">' +
+              '<span class="card-kicker">GAME ' +
+              escapeHtml(game.number) +
+              ' · ' +
+              escapeHtml(game.categoryLabel) +
+              '</span>' +
+              '<h2 class="card-title">' +
+              escapeHtml(game.title) +
+              '</h2>' +
+              '<p class="card-subtitle">' +
+              escapeHtml(game.subtitle) +
+              '</p>' +
+              '</header>' +
+              '<div class="card-body">' +
+              '<p class="card-desc">' +
+              escapeHtml(game.description) +
+              '</p>' +
+              '<div class="tag-row">' +
+              tagsHtml +
+              '</div>' +
+              '<div class="progress-box">' +
+              '<div class="progress-meta">' +
+              '<span>진행률: ' +
+              progress.clearedCount +
+              ' / ' +
+              progress.totalStages +
+              '단계 (' +
+              progress.progressPercent +
+              '%)</span>' +
+              '<span>최고 점수: ' +
+              progress.highScore.toLocaleString('ko-KR') +
+              '</span>' +
+              '</div>' +
+              '<div class="progress-track" aria-hidden="true">' +
+              '<div class="progress-fill" style="inline-size: ' +
+              progress.progressPercent +
+              '%"></div>' +
+              '</div>' +
+              '</div>' +
+              '</div>' +
+              '<footer class="card-footer">' +
+              actionButtonHtml +
+              '<button type="button" class="btn btn-ghost js-controls-btn">조작법</button>' +
+              '</footer>';
+
+            var controlsBtn = card.querySelector('.js-controls-btn');
+            controlsBtn.addEventListener('click', function () {
+              openControlsModal(game);
+            });
+
+            var playLink = card.querySelector('a.btn-primary');
+            if (playLink) {
+              playLink.addEventListener('click', function () {
+                if (window.GameAudio) {
+                  window.GameAudio.unlock();
+                  window.GameAudio.playClick();
+                }
+              });
+            }
+
+            gridEl.appendChild(card);
+          });
+
+          // 필터가 전체이고 검색어가 없을 때 향후 확장 슬롯 안내 카드 함께 표시
+          if (state.category === 'all' && !q) {
+            var slot = document.createElement('article');
+            slot.className = 'expansion-card';
+            slot.innerHTML =
+              '<div class="expansion-icon" aria-hidden="true">+</div>' +
+              '<h2 class="card-title">새 게임 확장 슬롯</h2>' +
+              '<p class="card-desc"><code>games/</code> 아래에 새 게임 폴더를 만들고 <code>games.json</code>에 항목만 추가하면 이 로비에 카드와 로컬 기록 연동이 자동으로 추가됩니다.</p>';
+            gridEl.appendChild(slot);
+          }
+        }
+
+        // 실시간 검색 입력 이벤트
+        searchInputEl.addEventListener('input', function (e) {
+          state.query = e.target.value || '';
+          renderGames();
+        });
+
+        // 카테고리 필터 버튼 이벤트
+        filterBtns.forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            if (window.GameAudio) {
+              window.GameAudio.unlock();
+              window.GameAudio.playClick();
+            }
+            state.category = btn.getAttribute('data-category') || 'all';
+            filterBtns.forEach(function (other) {
+              other.setAttribute('aria-pressed', String(other === btn));
+            });
+            renderGames();
+          });
+        });
+
+        // games.json 비동기 로드 (file:// 등에서 실패 시 폴백 데이터 유지)
+        function loadGamesCatalog() {
+          if (typeof fetch !== 'function') {
+            updateHeroStats();
+            renderGames();
+            return;
+          }
+
+          fetch('./games.json', { cache: 'no-cache' })
+            .then(function (res) {
+              if (!res.ok) throw new Error('HTTP ' + res.status);
+              return res.json();
+            })
+            .then(function (data) {
+              if (data && Array.isArray(data.games) && data.games.length > 0) {
+                state.games = data.games;
+              }
+            })
+            .catch(function () {
+              // file:// 직접 실행 시 내장 FALLBACK_DATA로 자동 동작
+            })
+            .finally(function () {
+              updateHeroStats();
+              renderGames();
+            });
+        }
+
+        // 다른 탭/게임 페이지에서 돌아왔을 때 진행도 즉시 갱신
+        window.addEventListener('focus', function () {
+          updateHeroStats();
+          renderGames();
+          syncSoundButton();
+        });
+
+        syncSoundButton();
+        loadGamesCatalog();
+      })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,66 @@
+{
+  "hub": {
+    "title": "JOE'S GAME ZONE",
+    "domain": "game.dongwoojoe.com",
+    "mainSiteUrl": "https://dongwoojoe.com",
+    "version": "2.0.0"
+  },
+  "games": [
+    {
+      "id": "lode-runner",
+      "number": "01",
+      "title": "Lode Runner 3D: Neon Vault",
+      "subtitle": "Three.js 시네마틱 3D 클래식 퍼즐 액션",
+      "category": "puzzle-action",
+      "categoryLabel": "퍼즐 액션",
+      "status": "playable",
+      "badge": "PLAYABLE · 150 STAGES",
+      "href": "./games/lode-runner/index.html",
+      "totalStages": 150,
+      "accent": "#00f0ff",
+      "tags": ["Three.js 3D", "150 스테이지", "PC & 모바일"],
+      "description": "입체 3D 네온 볼트에서 추적해 오는 가드를 레이저 함정에 가두고 머리 위를 밟고 건너며 150단계의 금괴를 회수하세요. 2.5D 정면 시점과 입체 3D 추적 시점을 실시간으로 전환할 수 있습니다.",
+      "controls": {
+        "pc": [
+          "이동 / 사다리 / 로프: 방향키 또는 W A S D",
+          "왼쪽 땅 파기: Z 또는 Q",
+          "오른쪽 땅 파기: X 또는 E",
+          "카메라 시점 전환 (2.5D ↔ 3D): V",
+          "일시정지 / 재시작: P / R"
+        ],
+        "mobile": [
+          "좌측 반투명 D-Pad: 상하좌우 이동 (손가락 드래그 연속 전환 지원)",
+          "우측 DIG L / DIG R 버튼: 좌·우 대각선 아래 벽돌 레이저 굴착",
+          "상단 HUD 버튼: 카메라 시점 전환, 챕터 컬러 테마 미리보기, 스테이지 이동"
+        ]
+      }
+    },
+    {
+      "id": "lode-runner-cube-3d",
+      "number": "02",
+      "title": "Lode Runner: Cube 3D",
+      "subtitle": "6면 입체 큐브를 탐험하는 풀 3D 에디션",
+      "category": "full-3d",
+      "categoryLabel": "풀 3D",
+      "status": "coming-soon",
+      "badge": "COMING SOON · 2호 게임 예정",
+      "href": null,
+      "totalStages": 100,
+      "accent": "#a855f7",
+      "tags": ["Full 3D", "큐브 중력 전환", "2호 게임 예정"],
+      "description": "하나의 평면을 넘어 거대한 3D 큐브의 6면을 회전하며 탐험하는 차세대 풀 3D 퍼즐 액션 프로젝트입니다. 1호 게임 완성 후 순차적으로 공개됩니다.",
+      "controls": {
+        "pc": [
+          "이동 및 큐브 모서리 전환: 방향키 / W A S D",
+          "큐브 시점 자유 회전: 마우스 드래그 또는 Q / E",
+          "땅 파기: Space / Z / X"
+        ],
+        "mobile": [
+          "좌측 조이스틱 패드: 3D 이동 및 모서리 넘기",
+          "화면 스와이프: 큐브 카메라 회전",
+          "우측 액션 버튼: 레이저 굴착"
+        ]
+      }
+    }
+  ]
+}
