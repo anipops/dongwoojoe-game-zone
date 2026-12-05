@@ -562,10 +562,14 @@ class Cube3DWorldEngine {
     this.fpsHeldKeys = new Set();
     this.pendingFpsTurn = null; // { delta: 1 | -1, timer: number }
 
-    // 2층 이상 바닥/벽돌 앞 3D WASD 홀로그램 키 배지 풀
+    // 2층 이상 바닥/벽돌 앞 3D WASD 홀로그램 키 배지 풀 & 받침대 참조
+    this.pedestalMesh = null;
     this.wasdGuideGroup = null;
     this.wasdSprites = {};
     this.keyBadgeTextures = {};
+    this.mobileControlsEl = document.querySelector('.mobile-controls');
+    this.mobileLeftBtn = document.querySelector('.mobile-controls [data-hold="left"]');
+    this.mobileRightBtn = document.querySelector('.mobile-controls [data-hold="right"]');
 
     // 스마트 자동 오빗 카메라 (2층 이상에서 안 보이는 면으로 이동 시 자동 90° 회전)
     this.autoOrbitEnabled = true;
@@ -1319,6 +1323,9 @@ class Cube3DWorldEngine {
     this.activeTheme = chosenTheme;
     this._initTexturesAndMaterials(chosenTheme);
 
+    // 5단계: 이전 스테이지에서 동적으로 생성된 GPU 리소스(받침대 지오메트리·레이저·워프·스프라이트 재질) 안전 해제
+    this._disposeStageResources();
+
     // 기존 월드 자식 제거
     while (this.worldGroup.children.length > 0) {
       this.worldGroup.remove(this.worldGroup.children[0]);
@@ -1348,6 +1355,7 @@ class Cube3DWorldEngine {
     const pedestal = new THREE.Mesh(new THREE.BoxGeometry(pedW, 0.42, pedD), this.mat.pedestal);
     pedestal.position.set(0, -0.72, 0);
     pedestal.receiveShadow = true;
+    this.pedestalMesh = pedestal;
     this.worldGroup.add(pedestal);
 
     // 4-2. 모든 3D 복셀 타일 생성
@@ -1546,6 +1554,30 @@ class Cube3DWorldEngine {
     } else {
       this.showBanner(`CUBE 0${this.levelData.stageNumber} · ${this.levelData.name} — 1층 0° 1인칭 미로 출발!`);
     }
+  }
+
+  /**
+   * 5단계 GPU 메모리 위생: 스테이지 전환 시 동적으로 생성된 지오메트리·재질만 안전 해제
+   * (공유 geometry/material/texture는 보존하여 100단계 연속 플레이 시에도 메모리 누수 0% 유지)
+   */
+  _disposeStageResources() {
+    if (this.pedestalMesh) {
+      this.pedestalMesh.geometry?.dispose?.();
+      this.pedestalMesh = null;
+    }
+    for (const l of this.activeLasers) {
+      l.mesh?.material?.dispose?.();
+    }
+    for (const wb of this.warpBeams) {
+      wb.mesh?.material?.dispose?.();
+    }
+    if (this.wasdSprites) {
+      Object.values(this.wasdSprites).forEach((sp) => {
+        sp?.material?.dispose?.();
+      });
+      this.wasdSprites = {};
+    }
+    this.wasdGuideGroup = null;
   }
 
   _addSolidBlock(pos) {
@@ -3741,11 +3773,12 @@ class Cube3DWorldEngine {
   togglePause() {
     if (this.mode === 'PLAYING') {
       this.mode = 'PAUSED';
+      this._clearAllMovementInputs();
       this._syncHUD();
       this._showOverlay({
         badge: 'PAUSED',
         title: '일시정지',
-        desc: 'WASD 4방향 이동 · ↑/↓ 사다리 · Space 앞 발밑 땅 파기 · Q/E 90° 회전',
+        desc: '1층: ↑/↓ 전진·후진 · ←/→ 제자리 90° 회전 | 2층+: WASD 이동 · ↑/↓ 사다리 · ←/→·Space 땅 파기 · Q/E 회전',
         primaryLabel: '계속 플레이 (P)',
         onPrimary: () => this.togglePause(),
         secondaryLabel: '현재 큐브 재시작',
@@ -4606,6 +4639,45 @@ class Cube3DWorldEngine {
       this.togglePause();
     });
 
+    // 교육자/시연용 기록 초기화 안전 버튼 (2차 확인 후 GameStorage 초기화)
+    document.getElementById('reset-progress-btn')?.addEventListener('click', () => {
+      const ok = window.confirm(
+        'Mancity Classic Game Runner의 클리어 기록과 최고 점수를 초기화할까요?'
+      );
+      if (!ok) return;
+      if (window.GameStorage?.resetGameProgress) {
+        this.progress = window.GameStorage.resetGameProgress(GAME_ID_3D);
+      } else {
+        this.progress = {
+          highScore: 0,
+          clearedStages: [],
+          clearedCount: 0,
+          totalStages: TOTAL_IMPLEMENTED_STAGES_3D,
+          progressPercent: 0,
+          lastStage: 1,
+          bestStageScores: {},
+          updatedAt: null
+        };
+      }
+      this.highScore = 0;
+      this._renderStageModalList();
+      this._syncHUD();
+      this.showBanner('🔄 클리어 진행도와 최고 기록을 초기화했습니다.');
+    });
+
+    // 5단계: 브라우저 탭 전환/포커스 이탈 시 키 꼬임 방지 및 플레이 중 자동 일시정지 보호
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this._clearAllMovementInputs();
+        if (this.mode === 'PLAYING') {
+          this.togglePause();
+        }
+      }
+    });
+    window.addEventListener('blur', () => {
+      this._clearAllMovementInputs();
+    });
+
     this.overlayPrimaryBtn?.addEventListener('click', () => {
       this._overlayPrimaryAction?.();
     });
@@ -5044,6 +5116,20 @@ class Cube3DWorldEngine {
     if (clearedEl) {
       const cnt = this.progress?.clearedCount ?? (this.progress?.clearedStages?.length || 0);
       clearedEl.textContent = `${cnt} / ${TOTAL_IMPLEMENTED_STAGES_3D}`;
+    }
+
+    // 5단계: 모바일 터치 컨트롤 1층(제자리 좌/우 90° 회전) ↔ 2층+(4방향 이동·땅 파기) 직관 표시 동기화
+    if (this.mobileControlsEl) {
+      const fpsTouchMode = this.isFirstPerson && this.mode === 'PLAYING';
+      this.mobileControlsEl.classList.toggle('is-fps-mode', fpsTouchMode);
+      if (this.mobileLeftBtn) {
+        this.mobileLeftBtn.textContent = fpsTouchMode ? '↶' : '◀';
+        this.mobileLeftBtn.setAttribute('aria-label', fpsTouchMode ? '제자리 왼쪽 90도 회전' : '왼쪽으로 이동');
+      }
+      if (this.mobileRightBtn) {
+        this.mobileRightBtn.textContent = fpsTouchMode ? '↷' : '▶';
+        this.mobileRightBtn.setAttribute('aria-label', fpsTouchMode ? '제자리 오른쪽 90도 회전' : '오른쪽으로 이동');
+      }
     }
   }
 
