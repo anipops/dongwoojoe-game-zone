@@ -27,6 +27,7 @@
     return {
       settings: {
         soundEnabled: true,
+        bgmEnabled: true,
         cameraMode: '2.5d', // '2.5d' (정면 시점) | '3d' (입체 추적 시점)
         practiceMode: true // 자유 연습 모드(1~150단계 전체 선택 가능 여부)
       },
@@ -55,6 +56,9 @@
     if (raw.settings && typeof raw.settings === 'object') {
       if (typeof raw.settings.soundEnabled === 'boolean') {
         base.settings.soundEnabled = raw.settings.soundEnabled;
+      }
+      if (typeof raw.settings.bgmEnabled === 'boolean') {
+        base.settings.bgmEnabled = raw.settings.bgmEnabled;
       }
       if (raw.settings.cameraMode === '2.5d' || raw.settings.cameraMode === '3d') {
         base.settings.cameraMode = raw.settings.cameraMode;
@@ -172,6 +176,19 @@
       state.settings.soundEnabled = Boolean(enabled);
       saveState(state);
       return state.settings.soundEnabled;
+    },
+
+    /** 배경음악(BGM) 활성화 여부 조회 */
+    getBgmEnabled: function () {
+      return loadState().settings.bgmEnabled;
+    },
+
+    /** 배경음악(BGM) 활성화 여부 저장 */
+    setBgmEnabled: function (enabled) {
+      var state = loadState();
+      state.settings.bgmEnabled = Boolean(enabled);
+      saveState(state);
+      return state.settings.bgmEnabled;
     },
 
     /** 카메라 모드 조회 ('2.5d' | '3d') */

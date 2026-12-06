@@ -24,10 +24,10 @@
       }
     </script>
 
-    <!-- JOE'S GAME ZONE 공용 모듈 + 풀 3D 게임 전용 스타일 -->
-    <script src="../../shared/storage.js"></script>
-    <script src="../../shared/audio.js"></script>
-    <link rel="stylesheet" href="./style.css" />
+    <!-- JOE'S GAME ZONE 공용 모듈 + 풀 3D 게임 전용 스타일 (v4.1 캐시 버스팅 적용) -->
+    <script src="../../shared/storage.js?v=4.1"></script>
+    <script src="../../shared/audio.js?v=4.1"></script>
+    <link rel="stylesheet" href="./style.css?v=4.1" />
   </head>
   <body>
     <div id="cube-shell" class="cube-shell">
@@ -146,11 +146,21 @@
           </button>
           <button
             type="button"
+            id="bgm-toggle-btn"
+            class="hud-btn is-active"
+            aria-pressed="true"
+            aria-label="배경음악 BGM 전환 (단축키 B)"
+            title="적응형 배경음악 ON/OFF (울펜 3D 다이나믹 · 로드러너 클래식 / 단축키 B)"
+          >
+            🎵
+          </button>
+          <button
+            type="button"
             id="sound-toggle-btn"
             class="hud-btn"
             aria-pressed="true"
-            aria-label="효과음 음소거 전환 (단축키 M)"
-            title="효과음 ON/OFF (M)"
+            aria-label="전체 사운드 음소거 전환 (단축키 M)"
+            title="전체 사운드(효과음+BGM) ON/OFF (M)"
           >
             🔊
           </button>
@@ -469,6 +479,7 @@
         <li><strong>🔫 2~4층 울펜슈타인 3D 특수 모드 &amp; 충전 아이템 박스:</strong> 2층 이상에 올라가면 상단 <strong>🔫 울펜 버튼(<kbd>F</kbd>)</strong>이 활성화됩니다! 발동 시 12초간 2~4층에서도 0° 울펜슈타인 1인칭으로 전환되며, <strong>금괴를 먹으면 빨간 파워 모드가 발동(자동 연장)되어 2~4층 가드도 직접 처치</strong>할 수 있습니다. 챕터마다 기본 횟수가 늘어나고(Ch1 1회 → Ch5 5회), 맵의 <strong>⚡3D WOLF+1 충전 박스</strong>를 먹으면 횟수가 +1 충전됩니다!</li>
         <li><strong>🧱 1~3겹 다층 벽돌 &amp; 심층 히든 박스 워프 (인베이더·갤럭시):</strong> Ch2부터 층 사이 벽돌이 <strong>2~3겹</strong>으로 두꺼워집니다! 표층에 <strong>▼2 / ▼3</strong> 반짝임 표시가 있는 구역은 <strong>2~3블록을 계단식으로 파고 구멍으로 내려가 아래 벽돌을 다시 파야</strong> 심층 히든 박스(?)가 출현합니다. 인베이더·갤럭시 클리어 시 위층 공간이동(워프)!</li>
         <li><strong>🪜 3D 층간 추격 가드 &amp; 최상층 테트리스 관문:</strong> 가드를 구멍 함정에 가두고 <strong>머리 위를 밟고 건너거나</strong> 벽돌 복원으로 압사(+150점)시키세요. 모든 금괴 수집 후 최상층 탈출 사다리(<kbd>S</kbd>)에 올라가 <strong>테트리스(1~5줄)</strong>를 통과하면 스테이지 클리어!</li>
+        <li><strong>🎵 적응형 배경음악(BGM) &amp; 사운드:</strong> <strong>울펜슈타인 3D 모드(1층 및 2~4층 특수 모드)</strong>에서는 다이나믹 신스웨이브 음악이(파워 모드 시 템포 가속!), <strong>로드러너 3인칭 모드(2~4층)</strong>에서는 클래식 아케이드 음악이 은은하게 자동 전환됩니다. (<kbd>B</kbd>: 배경음악 ON/OFF · <kbd>M</kbd>: 전체 음소거)</li>
       </ul>
       <div class="dialog-footer">
         <form method="dialog">
@@ -477,6 +488,6 @@
       </div>
     </dialog>
 
-    <script type="module" src="./game3d.js"></script>
+    <script type="module" src="./game3d.js?v=4.1"></script>
   </body>
 </html>

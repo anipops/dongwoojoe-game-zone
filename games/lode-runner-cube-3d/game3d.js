@@ -27,8 +27,8 @@ import {
   getChapterTheme3DByIndex,
   getChapterStagesMeta3D,
   parseStage3D
-} from './levels3d.js';
-import { RetroArcadeManager, playRetroSfx } from './minigames.js';
+} from './levels3d.js?v=4.1';
+import { RetroArcadeManager, playRetroSfx } from './minigames.js?v=4.1';
 
 /** 공용 GameStorage 저장소에서 사용하는 Game 02 고유 식별자 (games.json id와 일치) */
 const GAME_ID_3D = 'lode-runner-cube-3d';
@@ -775,7 +775,7 @@ class Cube3DWorldEngine {
     this._initKeyBadgeTextures();
     this._initHiddenBoxAssets();
     this._initTexturesAndMaterials(this.activeTheme);
-    // 저장된 사운드 설정 동기화 (공용 GameStorage <-> GameAudio)
+    // 저장된 사운드 & 배경음악(BGM) 설정 동기화 (공용 GameStorage <-> GameAudio)
     if (window.GameStorage && window.GameAudio) {
       const savedSoundOn = window.GameStorage.getSoundEnabled();
       if (typeof window.GameAudio.setMuted === 'function') {
@@ -783,7 +783,14 @@ class Cube3DWorldEngine {
       } else if (typeof window.GameAudio.isMuted === 'function' && window.GameAudio.isMuted() === savedSoundOn) {
         window.GameAudio.toggleMute?.();
       }
+      if (
+        typeof window.GameStorage.getBgmEnabled === 'function' &&
+        typeof window.GameAudio.setBgmEnabled === 'function'
+      ) {
+        window.GameAudio.setBgmEnabled(window.GameStorage.getBgmEnabled());
+      }
     }
+    this._lastBgmSignature = '';
 
     // URL 파라미터(?stage=N) 우선, 없으면 마지막 플레이 스테이지 이어하기
     const urlStageParam = new URLSearchParams(window.location.search).get('stage');
@@ -5259,9 +5266,25 @@ class Cube3DWorldEngine {
   _bindUI() {
     installDialogLightDismissFallback();
 
-    const unlockAudio = () => window.GameAudio?.unlock?.();
-    document.addEventListener('pointerdown', unlockAudio, { once: true });
-    document.addEventListener('keydown', unlockAudio, { once: true });
+    // 브라우저 오토플레이 정책 대응: AudioContext가 완전히 running 상태가 될 때까지 상호작용마다 안전하게 잠금 해제
+    const ensureAudioUnlocked = () => {
+      const ctx = window.GameAudio?.unlock?.();
+      if (ctx && ctx.state === 'running') {
+        this._syncBgmState(true);
+      }
+    };
+    document.addEventListener('pointerdown', ensureAudioUnlocked, { passive: true });
+    document.addEventListener('keydown', ensureAudioUnlocked);
+
+    // 다른 탭으로 이동 시 BGM 자동 일시정지, 복귀 시 자동 재개
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        window.GameAudio?.pauseBgm?.();
+      } else {
+        window.GameAudio?.resumeBgm?.();
+        this._syncBgmState(true);
+      }
+    });
 
     document.getElementById('rotate-left-btn').addEventListener('click', () => this.rotateCameraByStep(-1));
     document.getElementById('rotate-right-btn').addEventListener('click', () => this.rotateCameraByStep(1));
@@ -5286,10 +5309,23 @@ class Cube3DWorldEngine {
     document.getElementById('preview-extend-btn')?.addEventListener('click', () => this.extendPreviewTime(5));
     document.getElementById('preview-start-btn')?.addEventListener('click', () => this.startPlayingFromPreview());
 
+    document.getElementById('bgm-toggle-btn')?.addEventListener('click', () => {
+      const nextOn = window.GameAudio?.toggleBgm?.() ?? true;
+      window.GameStorage?.setBgmEnabled?.(nextOn);
+      this._syncBgmState(true);
+      this._syncHUD();
+      this.showBanner(
+        nextOn
+          ? '🎵 적응형 배경음악 ON (울펜 3D: 다이나믹 · 로드러너: 클래식)'
+          : '🎵 배경음악을 껐습니다. (효과음은 계속 재생됩니다)'
+      );
+    });
+
     document.getElementById('sound-toggle-btn')?.addEventListener('click', () => {
       window.GameAudio?.toggleMute?.();
       const isMuted = window.GameAudio?.isMuted?.() ?? false;
       window.GameStorage?.setSoundEnabled?.(!isMuted);
+      this._syncBgmState(true);
       this._syncHUD();
     });
     document.getElementById('restart-btn')?.addEventListener('click', () => {
@@ -5713,11 +5749,23 @@ class Cube3DWorldEngine {
       } else if (code === 'KeyP' || code === 'Escape') {
         e.preventDefault();
         this.togglePause();
+      } else if (code === 'KeyB') {
+        e.preventDefault();
+        const nextOn = window.GameAudio?.toggleBgm?.() ?? true;
+        window.GameStorage?.setBgmEnabled?.(nextOn);
+        this._syncBgmState(true);
+        this._syncHUD();
+        this.showBanner(
+          nextOn
+            ? '🎵 적응형 배경음악 ON (울펜 3D: 다이나믹 · 로드러너: 클래식)'
+            : '🎵 배경음악을 껐습니다. (효과음은 계속 재생됩니다)'
+        );
       } else if (code === 'KeyM') {
         e.preventDefault();
         window.GameAudio?.toggleMute?.();
         const isMuted = window.GameAudio?.isMuted?.() ?? false;
         window.GameStorage?.setSoundEnabled?.(!isMuted);
+        this._syncBgmState(true);
         this._syncHUD();
       } else if (code === 'Backspace') {
         e.preventDefault();
@@ -5863,6 +5911,14 @@ class Cube3DWorldEngine {
     cutBtn.classList.toggle('is-active', this.autoCutawayEnabled);
     cutBtn.setAttribute('aria-pressed', String(this.autoCutawayEnabled));
     document.getElementById('cutaway-label').textContent = this.autoCutawayEnabled ? '투시 ON' : '투시 OFF';
+
+    const bgmBtn = document.getElementById('bgm-toggle-btn');
+    if (bgmBtn) {
+      const bgmOn = (window.GameAudio?.isBgmEnabled?.() ?? true) && !(window.GameAudio?.isMuted?.() ?? false);
+      bgmBtn.classList.toggle('is-active', bgmOn);
+      bgmBtn.style.opacity = bgmOn ? '1' : '0.52';
+      bgmBtn.setAttribute('aria-pressed', String(bgmOn));
+    }
 
     const soundBtn = document.getElementById('sound-toggle-btn');
     if (soundBtn) {
@@ -6172,7 +6228,68 @@ class Cube3DWorldEngine {
     const holesEl = document.getElementById('hud-holes');
     if (holesEl) holesEl.textContent = String(this.dugHoles.size);
 
+    // 적응형 BGM 상태 동기화 (울펜 3D 다이나믹 / 파워 업템포 / 로드러너 클래식 자동 전환)
+    this._syncBgmState(false);
+
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /**
+   * 현재 게임 상태와 시점에 따라 적응형 배경음악(BGM) 테마를 자동 전환합니다.
+   * - 1층 1인칭 또는 2~4층 울펜 3D 특수 모드: 'wolf' (다이나믹 신스웨이브)
+   *   └ 빨간 파워 모드 발동 중이면 'wolf-power' (업템포 추격전 변주)
+   * - 2~4층 기본 로드러너 3인칭 또는 정찰 화면(PREVIEW): 'classic' (따뜻한 클래식 칩튠)
+   * - 미니게임 진행 중: 'classic' + 은은한 덕킹(미니게임 효과음 강조)
+   * - 일시정지/클리어/사망/게임오버: 'none' (정지)
+   */
+  _syncBgmState(force = false) {
+    if (!window.GameAudio || typeof window.GameAudio.setBgmTheme !== 'function') return;
+
+    let desiredTheme = 'none';
+    let shouldDuck = false;
+
+    if (this.mode === 'PLAYING') {
+      if (this.isFirstPerson) {
+        desiredTheme = this.powerTimer > 0 ? 'wolf-power' : 'wolf';
+      } else {
+        desiredTheme = 'classic';
+      }
+    } else if (this.mode === 'PREVIEW') {
+      desiredTheme = 'classic';
+      shouldDuck = false;
+    } else if (this.mode === 'MINIGAME') {
+      desiredTheme = 'classic';
+      shouldDuck = true;
+    } else {
+      // PAUSED, CLEAR, DEAD, GAME_OVER
+      desiredTheme = 'none';
+      shouldDuck = false;
+    }
+
+    const sig = `${desiredTheme}|${shouldDuck ? 1 : 0}`;
+    if (!force && sig === this._lastBgmSignature) return;
+    this._lastBgmSignature = sig;
+
+    window.GameAudio.setBgmTheme(desiredTheme);
+    if (typeof window.GameAudio.setBgmDucking === 'function') {
+      window.GameAudio.setBgmDucking(shouldDuck);
+    }
+
+    // BGM 버튼에 현재 테마 상태 반영 (툴팁 + 접근성/테스트용 data 속성)
+    const bgmBtn = document.getElementById('bgm-toggle-btn');
+    if (bgmBtn) {
+      const bgmOn = (window.GameAudio?.isBgmEnabled?.() ?? true) && !(window.GameAudio?.isMuted?.() ?? false);
+      const effectiveTheme = bgmOn ? desiredTheme : 'off';
+      bgmBtn.dataset.bgmTheme = effectiveTheme;
+      const themeLabelMap = {
+        wolf: '울펜 3D 다이나믹',
+        'wolf-power': '울펜 3D 파워 업템포',
+        classic: '로드러너 클래식',
+        none: '대기 중',
+        off: '꺼짐'
+      };
+      bgmBtn.title = `적응형 배경음악 (${themeLabelMap[effectiveTheme] || effectiveTheme}) · 단축키 B`;
+    }
   }
 }
 

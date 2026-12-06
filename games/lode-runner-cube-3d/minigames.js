@@ -20,11 +20,11 @@ const CANVAS_H = 540;
 /** 8비트 아케이드 신스 효과음 재생기 (공용 오디오 음소거 설정 연동) */
 function playRetroSfx(kind) {
   try {
-    if (window.GameAudio?.isMuted) return;
+    if (window.GameAudio?.isMuted?.()) return;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
 
-    const ctx = window.GameAudio?.ctx || (playRetroSfx._ctx ??= new AudioCtx());
+    const ctx = window.GameAudio?.getContext?.() || (playRetroSfx._ctx ??= new AudioCtx());
     if (ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
     }
