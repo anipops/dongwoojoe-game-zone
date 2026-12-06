@@ -118,6 +118,53 @@ body {
   box-shadow: 0 0 12px rgba(0, 240, 255, 0.22);
 }
 
+/* 2~4층 울펜슈타인 3D 특수 모드 버튼 상태별 스타일 */
+.hud-btn.wolf-btn {
+  border-color: rgba(244, 63, 94, 0.45);
+  background: rgba(159, 18, 57, 0.24);
+  color: #ffe4e6;
+  font-weight: 700;
+}
+
+.hud-btn.wolf-btn.is-ready {
+  border-color: rgba(251, 113, 133, 0.88);
+  background: linear-gradient(135deg, rgba(225, 29, 72, 0.42), rgba(56, 189, 248, 0.26));
+  box-shadow: 0 0 14px rgba(244, 63, 94, 0.42);
+  color: #fff1f2;
+}
+
+.hud-btn.wolf-btn.is-wolf-active {
+  border-color: #fde047;
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.82), rgba(234, 88, 12, 0.72));
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.65);
+  color: #fef9c3;
+  animation: wolfBtnPulse 0.85s ease-in-out infinite alternate;
+}
+
+.hud-btn.wolf-btn.is-locked {
+  opacity: 0.56;
+  border-color: rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.5);
+  color: #94a3b8;
+}
+
+@keyframes wolfBtnPulse {
+  from { transform: scale(1); }
+  to { transform: scale(1.04); }
+}
+
+.dock-wolf-btn.is-ready {
+  border-color: rgba(251, 113, 133, 0.85);
+  background: rgba(225, 29, 72, 0.4);
+  color: #fff1f2;
+}
+
+.dock-wolf-btn.is-wolf-active {
+  border-color: #fde047;
+  background: rgba(220, 38, 38, 0.78);
+  color: #fef9c3;
+}
+
 .stage-pill {
   border-color: rgba(56, 189, 248, 0.45);
   background: linear-gradient(135deg, rgba(14, 116, 144, 0.42), rgba(30, 58, 138, 0.42));
@@ -453,6 +500,18 @@ body {
 .dot-player {
   background: #00f0ff;
   box-shadow: 0 0 6px #00f0ff;
+}
+
+.fps-ladder-hint.is-danger {
+  border-color: rgba(251, 113, 133, 0.9);
+  background: rgba(127, 29, 29, 0.92);
+  color: #fef2f2;
+  box-shadow: 0 0 16px rgba(244, 63, 94, 0.5);
+}
+
+.dot-wolf {
+  background: linear-gradient(135deg, #f43f5e, #38bdf8);
+  box-shadow: 0 0 6px rgba(244, 63, 94, 0.8);
 }
 
 .dot-ladder {

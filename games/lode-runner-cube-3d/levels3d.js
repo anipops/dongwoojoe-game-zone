@@ -1,29 +1,38 @@
 /**
  * games/lode-runner-cube-3d/levels3d.js
  * ============================================================================
- * Lode Runner: Cube 3D — 3D 복셀 좌표계, 5개 챕터 컬러 테마, 입체 큐브 레벨 파서
+ * Mancity Classic Game Runner (v4.0) — 3D 피라미드 가변 크기 · 다층 벽돌 · 100스테이지 생성기
  * ----------------------------------------------------------------------------
- * [좌표계 안내 (Three.js 표준 오른손 좌표계와 일치)]
- * - x : 0 ~ width - 1  (왼쪽 -> 오른쪽)
- * - y : 0 ~ height - 1 (가장 아래 기반암 y=0 -> 가장 위 옥상 y=height-1)
- * - z : 0 ~ depth - 1  (안쪽/북쪽 z=0 -> 앞쪽/남쪽 z=depth-1)
+ * [좌표계 안내 (Three.js 표준 오른손 좌표계)]
+ * - x : 0 ~ width - 1   (왼쪽 -> 오른쪽)
+ * - y : 0 ~ height - 1  (기반암 y=0 -> 최상층 옥상 y=height-1)
+ * - z : 0 ~ depth - 1   (안쪽/북쪽 z=0 -> 앞쪽/남쪽 z=depth-1)
+ *
+ * [v4.0 챕터별 성장 규칙 (5개 챕터 × 20스테이지 = 총 100스테이지)]
+ * - Ch 1 (01~20): 11×11 → 19×19 | 2층 → 3층 → 4층 | 벽돌 1겹 | 가드 1~3명 | 울펜 충전 1회
+ * - Ch 2 (21~40): 15×15 → 25×25 | 2층 → 3층 → 4층 | 벽돌 2겹 | 가드 2~4명 | 울펜 충전 2회
+ * - Ch 3 (41~60): 17×17 → 27×27 | 3층 → 4층(+로프)| 벽돌 2겹 | 가드 3~5명 | 울펜 충전 3회
+ * - Ch 4 (61~80): 19×19 → 29×29 | 3층 → 4층(+로프)| 벽돌 2~3겹| 가드 4~6명 | 울펜 충전 4회
+ * - Ch 5 (81~100):21×21 → 31×31 | 4층 풀 피라미드  | 벽돌 3겹 | 가드 5~7명 | 울펜 충전 5회
  *
  * [3D 타일 기호 표]
  * - '.' : 빈 공간 (공기)
- * - '#' : 파괴 가능한 3D 벽돌 (앞·뒤·좌·우 4방향 굴착 대상)
- * - '@' : 파괴 불가능한 티타늄 기반암 / 장갑 블록
- * - 'H' : 360도 3D 중앙 기둥 사다리 (4면 어디서든 등반 가능)
- * - '-' : X축 방향 에너지 로프 (좌우 매달려 이동)
- * - '|' : Z축 방향 에너지 로프 (앞뒤 매달려 이동)
- * - '+' : X/Z 교차 3D 에너지 로프 노드 (4방향 매달려 이동)
- * - 'S' : 탈출 광선 사다리 (모든 금괴 수집 후 활성화)
- * - 'G' : 3D 금괴 스폰 위치 (해당 칸은 빈 공간으로 처리)
- * - 'P' : 플레이어 시작 위치 (해당 칸은 빈 공간으로 처리)
- * - 'E' : 3D 가드 시작 위치 (해당 칸은 빈 공간으로 처리)
+ * - '#' : 파괴 가능한 3D 벽돌 (1~3겹 다층 굴착 대상)
+ * - '@' : 파괴 불가능한 티타늄 기반암 / 외곽 장갑벽
+ * - 'H' : 360도 3D 중앙 기둥 사다리 (다층 벽돌 슬래브 관통)
+ * - '-' : X축 방향 에너지 로프 (좌우 이동)
+ * - '|' : Z축 방향 에너지 로프 (앞뒤 이동)
+ * - '+' : X/Z 교차 3D 에너지 로프 노드 (4방향 이동)
+ * - 'S' : 탈출 광선 사다리 (모든 금괴 수집 후 활성화 -> 테트리스 관문)
+ * - 'G' : 3D 금괴 스폰 위치 (해당 칸은 빈 공간으로 파싱)
+ * - 'W' : 울펜슈타인 3D 특수 모드 충전 아이템 박스 (+1회, 선택형 전략 아이템)
+ * - 'P' : 플레이어 시작 위치 (해당 칸은 빈 공간으로 파싱)
+ * - 'E' : 3D 추격 가드 시작 위치 (해당 칸은 빈 공간으로 파싱)
  * ============================================================================
  */
 
 export const TOTAL_PLANNED_STAGES_3D = 100;
+export const TOTAL_IMPLEMENTED_STAGES_3D = 100;
 
 export const TILE3D = Object.freeze({
   EMPTY: '.',
@@ -35,14 +44,14 @@ export const TILE3D = Object.freeze({
   ROPE_CROSS: '+',
   ESCAPE_LADDER: 'S',
   GOLD: 'G',
+  WOLF_ITEM: 'W',
   PLAYER: 'P',
   GUARD: 'E'
 });
 
 /**
- * 5개 3D 입체 타워 챕터 컬러 팔레트
- * - 1호 게임에서 검증된 고시인성 PBR 팔레트 원칙을 그대로 적용합니다.
- * - 층별(y) 명도 그라데이션을 더해 위층과 아래층의 높이 차이를 한눈에 구분할 수 있습니다.
+ * 5개 3D 피라미드 챕터 컬러 팔레트 및 성장 규격
+ * - 각 챕터마다 최소/최대 홀수 맵 크기, 기본 울펜 3D 충전 횟수, 파워 모드 지속 시간을 정의합니다.
  */
 export const CHAPTER_THEMES_3D = [
   {
@@ -52,6 +61,10 @@ export const CHAPTER_THEMES_3D = [
     name: '네온 코어 타워',
     shortName: '사이버 시안',
     rangeLabel: 'STAGE 01 - 20',
+    minWidth: 11,
+    maxWidth: 19,
+    wolfStartCharges: 1,
+    powerDuration: 8.0,
     primaryCss: '#00f0ff',
     primaryHex: 0x00f0ff,
     secondaryHex: 0x38bdf8,
@@ -74,6 +87,10 @@ export const CHAPTER_THEMES_3D = [
     name: '솔라 피라미드 볼트',
     shortName: '솔라 앰버',
     rangeLabel: 'STAGE 21 - 40',
+    minWidth: 15,
+    maxWidth: 25,
+    wolfStartCharges: 2,
+    powerDuration: 7.2,
     primaryCss: '#fbbf24',
     primaryHex: 0xfbbf24,
     secondaryHex: 0xfb923c,
@@ -96,6 +113,10 @@ export const CHAPTER_THEMES_3D = [
     name: '에메랄드 행잉 가든',
     shortName: '에메랄드 매트릭스',
     rangeLabel: 'STAGE 41 - 60',
+    minWidth: 17,
+    maxWidth: 27,
+    wolfStartCharges: 3,
+    powerDuration: 6.5,
     primaryCss: '#34d399',
     primaryHex: 0x34d399,
     secondaryHex: 0x2dd4bf,
@@ -118,6 +139,10 @@ export const CHAPTER_THEMES_3D = [
     name: '아메시스트 라비린스',
     shortName: '아메시스트 스파이어',
     rangeLabel: 'STAGE 61 - 80',
+    minWidth: 19,
+    maxWidth: 29,
+    wolfStartCharges: 4,
+    powerDuration: 6.0,
     primaryCss: '#c084fc',
     primaryHex: 0xc084fc,
     secondaryHex: 0xf472b6,
@@ -140,6 +165,10 @@ export const CHAPTER_THEMES_3D = [
     name: '크림슨 시타델 코어',
     shortName: '크림슨 시타델',
     rangeLabel: 'STAGE 81 - 100',
+    minWidth: 21,
+    maxWidth: 31,
+    wolfStartCharges: 5,
+    powerDuration: 5.5,
     primaryCss: '#fb7185',
     primaryHex: 0xfb7185,
     secondaryHex: 0xf97316,
@@ -157,6 +186,25 @@ export const CHAPTER_THEMES_3D = [
   }
 ];
 
+const CHAPTER_STAGE_PREFIXES = [
+  ['네온', '사이버', '펄스', '벡터', '아크', '볼트', '프리즘', '글로우', '코어', '스파크'],
+  ['솔라', '앰버', '선버스트', '황금', '피라미드', '오벨리스크', '지구라트', '스핑크스', '래디언스', '선셋'],
+  ['에메랄드', '버던트', '제이드', '가든', '스카이', '캐노피', '매트릭스', '오아시스', '바이탈', '클러스터'],
+  ['아메시스트', '크리스탈', '라비린스', '스파이어', '보이드', '미스틱', '오라', '네뷸라', '스펙트럼', '아스트랄'],
+  ['크림슨', '시타델', '인페르노', '오버로드', '타이탄', '도미니온', '에이펙스', '파이널', '제니스', '코어']
+];
+
+const CHAPTER_STAGE_SUFFIXES = [
+  ['미로', '회랑', '타워', '성소', '게이트', '요새', '테라스', '볼트', '아트리움', '챔버'],
+  ['지구라트', '신전', '회랑', '성채', '제단', '피라미드', '테라스', '금고', '아치', '광장'],
+  ['정원', '브릿지', '로프웨이', '회랑', '타워', '스파이어', '공중정원', '테라스', '아트리움', '성소'],
+  ['미궁', '첨탑', '성소', '회랑', '요새', '라비린스', '아치', '챔버', '전망대', '코어'],
+  ['성채', '왕좌', '심장부', '요새', '결계', '시타델', '관문', '첨탑', '아레나', '최종탑']
+];
+
+/** 기존 import 하위 호환용 심볼 (v4.0에서는 1~100 전 스테이지가 통합 생성기로 일관 빌드됨) */
+export const PROTOTYPE_STAGES_3D = [];
+
 export function getChapterTheme3DByIndex(idx) {
   const safe = ((idx % CHAPTER_THEMES_3D.length) + CHAPTER_THEMES_3D.length) % CHAPTER_THEMES_3D.length;
   return CHAPTER_THEMES_3D[safe];
@@ -170,29 +218,167 @@ export function getChapterTheme3DForStage(stageNumber) {
   return CHAPTER_THEMES_3D[chapterIdx];
 }
 
+/** 결정론적 시드 난수 생성기 (Mulberry32) */
+function createSeededRng(seed) {
+  let t = seed >>> 0;
+  return () => {
+    t += 0x6d2b79f5;
+    let r = Math.imul(t ^ (t >>> 15), 1 | t);
+    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randInt(rng, min, max) {
+  return min + Math.floor(rng() * (max - min + 1));
+}
+
+function createBlankPlane(size, fill = '.') {
+  return Array.from({ length: size }, () => Array.from({ length: size }, () => fill));
+}
+
+/** 1층(f1) 2D 격자에서 시작점과 목표점 사이 벽돌을 뚫어 100% 연결 보장 */
+function carveCorridor2D(plane, x0, z0, x1, z1) {
+  let cx = x0;
+  let cz = z0;
+  while (cx !== x1) {
+    if (plane[cz][cx] === '#') plane[cz][cx] = '.';
+    cx += cx < x1 ? 1 : -1;
+  }
+  while (cz !== z1) {
+    if (plane[cz][cx] === '#') plane[cz][cx] = '.';
+    cz += cz < z1 ? 1 : -1;
+  }
+  if (plane[z1][x1] === '#') plane[z1][x1] = '.';
+}
+
+/** 2D 도달성 BFS 계산 (true/false boolean 행렬 반환) */
+function computeReachable2D(plane, startX, startZ, isPassableFn) {
+  const H = plane.length;
+  const W = plane[0].length;
+  const visited = Array.from({ length: H }, () => Array(W).fill(false));
+  if (startX < 0 || startX >= W || startZ < 0 || startZ >= H) return visited;
+  if (!isPassableFn(startX, startZ)) return visited;
+  const q = [[startX, startZ]];
+  visited[startZ][startX] = true;
+  let head = 0;
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1]
+  ];
+  while (head < q.length) {
+    const [cx, cz] = q[head++];
+    for (const [dx, dz] of dirs) {
+      const nx = cx + dx;
+      const nz = cz + dz;
+      if (nx < 0 || nx >= W || nz < 0 || nz >= H || visited[nz][nx]) continue;
+      if (!isPassableFn(nx, nz)) continue;
+      visited[nz][nx] = true;
+      q.push([nx, nz]);
+    }
+  }
+  return visited;
+}
+
+/** 에너지 로프 배치 헬퍼: 가로('-')와 세로('|')가 교차하면 자동으로 '+'(ROPE_CROSS)로 병합 */
+function setRopeTile(plane, x, z, dirChar) {
+  const cur = plane[z][x];
+  if (cur === 'H' || cur === 'S' || cur === '#' || cur === '@') return;
+  if (cur === '.') {
+    plane[z][x] = dirChar;
+  } else if ((cur === '-' && dirChar === '|') || (cur === '|' && dirChar === '-')) {
+    plane[z][x] = '+';
+  }
+}
+
+/** 홀수 강제 보정 유틸리티 */
+function toOdd(n, minVal = 5, maxVal = 31) {
+  let v = Math.max(minVal, Math.min(maxVal, Math.round(n)));
+  if (v % 2 === 0) {
+    v = v + 1 <= maxVal ? v + 1 : v - 1;
+  }
+  return Math.max(minVal, v);
+}
+
 /**
- * 스테이지의 층별 각도 배열(예: [0, 15, 60] 또는 [0, 15, 45, 60])을
- * 게임 엔진이 사용하는 층별 카메라 프로필 목록으로 변환합니다.
- * - 1층(인덱스 0, y=1): 0° 완전 1인칭(FPS) 울펜슈타인 미로 모드
- * - 2층 이상(y=3, 5, 7...): 층이 높아질수록 각도(15° -> 45° -> 60°)와 거리가 자동 상승
+ * 피라미드 층별 가로×세로 폭 배열(모두 홀수, 위층일수록 자연스럽게 수축) 계산
+ * - 예) W=11, 2층, 1겹 -> [11, 7]
+ * - 예) W=15, 3층, 2겹 -> [15, 11, 7]
+ * - 예) W=25, 4층, 2겹 -> [25, 19, 13, 7]
+ * - 예) W=31, 4층, 3겹 -> [31, 23, 15, 9]
  */
-export function buildFloorProfiles3D(floorAngles) {
+function computePyramidFloorSizes(baseWidth, floors, slabThickness) {
+  const sizes = [baseWidth];
+  // 2겹/3겹 다단 굴착을 위해 상층도 여유 폭 확보 (최소 5, 2겹 이상은 가급적 7~9)
+  const idealTop =
+    slabThickness >= 3
+      ? Math.min(9, baseWidth - 2 * (floors - 1))
+      : slabThickness === 2
+        ? Math.min(7, baseWidth - 2 * (floors - 1))
+        : baseWidth >= 19
+          ? 7
+          : 5;
+  const topSize = toOdd(Math.max(5, idealTop), 5, baseWidth - 2 * (floors - 1));
+
+  for (let f = 1; f < floors; f += 1) {
+    if (f === floors - 1) {
+      sizes.push(topSize);
+    } else {
+      const ratio = f / (floors - 1);
+      // 1층 외벽(2칸)을 감안해 2층은 최소 baseWidth - 4부터 시작
+      const raw = (baseWidth - 2) + (topSize - (baseWidth - 2)) * ratio;
+      const prevSize = sizes[f - 1];
+      const minAllowed = topSize + 2 * (floors - 1 - f);
+      const maxAllowed = prevSize - 2;
+      const clamped = Math.max(minAllowed, Math.min(maxAllowed, raw));
+      sizes.push(toOdd(clamped, minAllowed, maxAllowed));
+    }
+  }
+  return sizes;
+}
+
+/**
+ * 층별 카메라 프로필 목록 생성 (가변 층간 벽돌 두께 slabThickness & 맵 크기 W 대응)
+ * - activeY: 플레이어가 해당 층 바닥에 서 있을 때의 정확한 y 좌표
+ * - slabBottomY ~ slabTopY: 해당 층 발밑 벽돌 슬래브 구간 (1층은 기반암 y=0)
+ * - distance: 맵 크기(W)와 층 폭에 비례해 카메라가 한눈에 피라미드를 담도록 자동 보정
+ */
+export function buildFloorProfiles3D(
+  floorAngles,
+  slabThickness = 1,
+  mapWidth = 17,
+  floorSizes = null
+) {
   const angles = Array.isArray(floorAngles) && floorAngles.length > 0 ? floorAngles : [0, 15, 60];
+  const thick = Math.max(1, Math.min(3, slabThickness | 0));
+  const sizeScale = Math.max(0.76, Math.min(1.65, mapWidth / 17));
+
   return angles.map((pitchDeg, idx) => {
     const floorNum = idx + 1;
     const isFps = idx === 0;
     const isTop = idx === angles.length - 1;
-    const activeY = 1 + idx * 2;
-    const distance = isFps ? 0 : isTop ? 18.5 : pitchDeg <= 20 ? 12.2 : 15.2;
+    const activeY = 1 + idx * (thick + 1);
+    const slabBottomY = idx === 0 ? 0 : activeY - thick;
+    const slabTopY = activeY - 1;
+    const floorSize = Array.isArray(floorSizes) && floorSizes[idx] ? floorSizes[idx] : mapWidth;
+    const baseDist = isFps ? 0 : isTop ? 16.5 : pitchDeg <= 20 ? 11.8 : 14.5;
+    const distance = isFps ? 0 : Number((baseDist * sizeScale).toFixed(2));
     const modeLabel = isFps
       ? `${floorNum}F · 0° 1인칭 미로`
       : isTop
-        ? `${floorNum}F · ${pitchDeg}° 옥상 탑뷰`
+        ? `${floorNum}F · ${pitchDeg}° 옥상 성소`
         : `${floorNum}F · ${pitchDeg}° 회랑`;
+
     return {
       index: idx,
       floorNumber: floorNum,
       activeY,
+      slabBottomY,
+      slabTopY,
+      slabThickness: idx === 0 ? 1 : thick,
+      floorSize,
       pitchDeg,
       isFps,
       distance,
@@ -202,719 +388,84 @@ export function buildFloorProfiles3D(floorAngles) {
 }
 
 /**
- * 2단계(v3) 17×17 대형 팩맨×울펜슈타인 1층 미로 + 피라미드 수제 스테이지 3종
- * - 1층(y=1): 17×17 광활한 팩맨 3D 미로 (완전 1인칭 0° + 상시 레이더 + 금괴 파워 모드!)
- * - 2층(y=3): 11×11 중간 요새 테라스 (15° 로우 백뷰 + 바닥 W/A/S/D 3D 키 표시)
- * - 3층(y=5): 7×7 공중 브릿지/로프 (4층 맵: 45°, 3층 맵 옥상: 60°)
- * - 4층(y=7): 5×5 정상 성소 & 황금 탈출 광선 사다리 (60° 전략 탑뷰)
+ * 스테이지 번호(1~100)에 대한 경량 메타데이터 계산
+ * - 스테이지 선택 모달(100개 카드)에서 맵 크기·층수·벽돌 두께·테트리스 목표를 즉시 표시하는 데 사용합니다.
  */
-export const PROTOTYPE_STAGES_3D = [
-  {
-    stageNumber: 1,
-    name: '네온 팩맨 미로 타워',
-    themeIndex: 0,
-    floorAngles: [0, 15, 60], // 3층 구조: 1층 0°(1인칭) -> 2층 15° -> 3층 60°
-    playerStartFacing: 'north', // 정면 바로 앞에 첫 금괴(파워 모드!)와 긴 네온 미로 복도
-    hint: '1층 팩맨 파워 모드로 돌파하고, 2·3층 반짝이는 히든 벽돌을 파 인베이더·갤럭시 워프에 도전하세요!',
-    tetrisTargetLines: 2, // 최상층 탈출 사다리 도달 시 테트리스 2줄 클리어 관문
-    // 2층(y=2) -> 인베이더 클리어 시 3층 공간이동 / 3층(y=4) -> 갤럭시 클리어 시 3층 탈출구 앞 보너스 워프
-    hiddenBoxes: [
-      {
-        id: 's1-f2-a',
-        x: 5,
-        y: 2,
-        z: 3,
-        floorNumber: 2,
-        gameType: 'INVADERS',
-        warpTarget: { x: 7, y: 5, z: 8, floorNumber: 3, label: '3층 정상 성소' }
-      },
-      {
-        id: 's1-f2-b',
-        x: 11,
-        y: 2,
-        z: 13,
-        floorNumber: 2,
-        gameType: 'INVADERS',
-        warpTarget: { x: 9, y: 5, z: 8, floorNumber: 3, label: '3층 정상 성소' }
-      },
-      {
-        id: 's1-f3-a',
-        x: 8,
-        y: 4,
-        z: 6,
-        floorNumber: 3,
-        gameType: 'GALAGA',
-        warpTarget: { x: 8, y: 5, z: 7, floorNumber: 3, label: '3층 탈출구 앞' }
-      }
-    ],
-    width: 17,
-    height: 6,
-    depth: 17,
-    layers: [
-      // y = 0: 17×17 최하층 티타늄 기반암
-      Array.from({ length: 17 }, () => '@@@@@@@@@@@@@@@@@'),
-      // y = 1: 1층 — 17×17 대형 팩맨 아케이드 미로 (4코너 사다리 H + 금괴 6개 + 가드 3명)
-      [
-        '@@@@@@@@@@@@@@@@@',
-        '@G.....#.#.....G@',
-        '@.###.##.##.###.@',
-        '@.#H..#...#..H#.@',
-        '@.#.#.#.#.#.#.#.@',
-        '@...#...E...#...@',
-        '@.###.##.##.###.@',
-        '@.#.....#.....#.@',
-        '@.#.##.#.#.##.#.@',
-        '@...E...G...E...@',
-        '@.###.##.##.###.@',
-        '@.#.....#.....#.@',
-        '@.#.#.#.#.#.#.#.@',
-        '@.#H..#.G.#..H#.@',
-        '@.###.#.P.#.###.@',
-        '@G......#......G@',
-        '@@@@@@@@@@@@@@@@@'
-      ],
-      // y = 2: 2층 바닥 데크 (11×11, x=3..13, z=3..13)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '...H#########H...',
-        '...###########...',
-        '...###.....###...',
-        '...###.###.###...',
-        '...###.###.###...',
-        '...###########...',
-        '...###.###.###...',
-        '...###.....###...',
-        '...###########...',
-        '...###########...',
-        '...H#########H...',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 3: 2층 활동 공간 — 11×11 중간 회랑 (15° 로우 백뷰 + 바닥 WASD 3D 키 표시)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '........G........',
-        '.................',
-        '.................',
-        '......H...#......',
-        '........E........',
-        '...G.........G...',
-        '.................',
-        '......#...H......',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 4: 3층 옥상 바닥 데크 (5×5, x=6..10, z=6..10)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '......H####......',
-        '......#####......',
-        '......#####......',
-        '......#####......',
-        '......####H......',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 5: 3층 옥상 성소 — 5×5 정상 (60° 전략 탑뷰 + 황금 탈출 사다리 S)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '......G..........',
-        '.................',
-        '........S........',
-        '.................',
-        '..........G......',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................'
-      ]
-    ]
-  },
-  {
-    stageNumber: 2,
-    name: '솔라 지구라트 4층',
-    themeIndex: 1,
-    floorAngles: [0, 15, 45, 60], // 4층 구조: 1층 0° -> 2층 15° -> 3층 45° -> 4층 60°
-    playerStartFacing: 'north',
-    hint: '2층(인베이더)과 3층(갤럭시) 히든 박스로 위층 공간이동 후, 4층 탈출 테트리스를 돌파하세요!',
-    tetrisTargetLines: 3, // 최상층 탈출 사다리 도달 시 테트리스 3줄 클리어 관문
-    hiddenBoxes: [
-      {
-        id: 's2-f2-a',
-        x: 5,
-        y: 2,
-        z: 3,
-        floorNumber: 2,
-        gameType: 'INVADERS',
-        warpTarget: { x: 8, y: 5, z: 8, floorNumber: 3, label: '3층 쿼터뷰 회랑' }
-      },
-      {
-        id: 's2-f2-b',
-        x: 11,
-        y: 2,
-        z: 13,
-        floorNumber: 2,
-        gameType: 'INVADERS',
-        warpTarget: { x: 8, y: 5, z: 8, floorNumber: 3, label: '3층 쿼터뷰 회랑' }
-      },
-      {
-        id: 's2-f3-a',
-        x: 7,
-        y: 4,
-        z: 5,
-        floorNumber: 3,
-        gameType: 'GALAGA',
-        warpTarget: { x: 8, y: 7, z: 7, floorNumber: 4, label: '4층 옥상 성소' }
-      },
-      {
-        id: 's2-f3-b',
-        x: 9,
-        y: 4,
-        z: 11,
-        floorNumber: 3,
-        gameType: 'GALAGA',
-        warpTarget: { x: 8, y: 7, z: 9, floorNumber: 4, label: '4층 옥상 성소' }
-      }
-    ],
-    width: 17,
-    height: 8,
-    depth: 17,
-    layers: [
-      // y = 0: 17×17 기반암
-      Array.from({ length: 17 }, () => '@@@@@@@@@@@@@@@@@'),
-      // y = 1: 1층 — 17×17 사막 신전 팩맨 미로
-      [
-        '@@@@@@@@@@@@@@@@@',
-        '@G......#......G@',
-        '@.##.###.###.##.@',
-        '@.#H....#....H#.@',
-        '@.#.##.#.#.##.#.@',
-        '@...#...E...#...@',
-        '@.##.#.###.#.##.@',
-        '@.#..#..G..#..#.@',
-        '@.#.##.#.#.##.#.@',
-        '@...E.......E...@',
-        '@.##.#.###.#.##.@',
-        '@.#.....#.....#.@',
-        '@.#.##..G..##.#.@',
-        '@.#H.........H#.@',
-        '@.##.##.P.##.##.@',
-        '@G......#......G@',
-        '@@@@@@@@@@@@@@@@@'
-      ],
-      // y = 2: 2층 바닥 데크 (11×11, x=3..13, z=3..13)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '...H#########H...',
-        '...###########...',
-        '...##.#####.##...',
-        '...###########...',
-        '...###.###.###...',
-        '...###########...',
-        '...###.###.###...',
-        '...###########...',
-        '...##.#####.##...',
-        '...###########...',
-        '...H#########H...',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 3: 2층 — 11×11 중간 회랑 (15°)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '........G........',
-        '.................',
-        '.....H.....#.....',
-        '.................',
-        '.................',
-        '...G.........E...',
-        '.................',
-        '.................',
-        '.....#.....H.....',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 4: 3층 바닥 데크 (7×7, x=5..11, z=5..11)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.....H######.....',
-        '.....#######.....',
-        '.....##...##.....',
-        '.....#######.....',
-        '.....##...##.....',
-        '.....#######.....',
-        '.....######H.....',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 5: 3층 — 7×7 입체 쿼터뷰 회랑 (45°)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '........G........',
-        '.................',
-        '.................',
-        '......H...H......',
-        '.................',
-        '.................',
-        '........G........',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 6: 4층 옥상 데크 (5×5, x=6..10, z=6..10)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '......#####......',
-        '......#####......',
-        '......H###H......',
-        '......#####......',
-        '......#####......',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 7: 4층 옥상 성소 (60° 전략 탑뷰)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '........G........',
-        '.................',
-        '........S........',
-        '.................',
-        '........G........',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................'
-      ]
-    ]
-  },
-  {
-    stageNumber: 3,
-    name: '에메랄드 스카이 타워',
-    themeIndex: 2,
-    floorAngles: [0, 15, 45, 60], // 4층 구조: 1층 0° -> 2층 15° -> 3층 45° 로프 -> 4층 60°
-    playerStartFacing: 'east',
-    hint: '2층(인베이더)과 3층 공중 섬(갤럭시) 히든 박스를 열어 4층 공중 정원과 테트리스 관문에 도전하세요!',
-    tetrisTargetLines: 4, // 최상층 탈출 사다리 도달 시 테트리스 4줄 클리어 관문
-    hiddenBoxes: [
-      {
-        id: 's3-f2-a',
-        x: 5,
-        y: 2,
-        z: 3,
-        floorNumber: 2,
-        gameType: 'INVADERS',
-        warpTarget: { x: 6, y: 5, z: 6, floorNumber: 3, label: '3층 북서 공중 섬' }
-      },
-      {
-        id: 's3-f2-b',
-        x: 11,
-        y: 2,
-        z: 13,
-        floorNumber: 2,
-        gameType: 'INVADERS',
-        warpTarget: { x: 10, y: 5, z: 10, floorNumber: 3, label: '3층 남동 공중 섬' }
-      },
-      {
-        id: 's3-f3-a',
-        x: 6,
-        y: 4,
-        z: 6,
-        floorNumber: 3,
-        gameType: 'GALAGA',
-        warpTarget: { x: 8, y: 7, z: 7, floorNumber: 4, label: '4층 공중 정원' }
-      },
-      {
-        id: 's3-f3-b',
-        x: 10,
-        y: 4,
-        z: 10,
-        floorNumber: 3,
-        gameType: 'GALAGA',
-        warpTarget: { x: 8, y: 7, z: 9, floorNumber: 4, label: '4층 공중 정원' }
-      }
-    ],
-    width: 17,
-    height: 8,
-    depth: 17,
-    layers: [
-      // y = 0: 17×17 기반암
-      Array.from({ length: 17 }, () => '@@@@@@@@@@@@@@@@@'),
-      // y = 1: 1층 — 17×17 정글 팩맨 미로
-      [
-        '@@@@@@@@@@@@@@@@@',
-        '@G.....#.#.....G@',
-        '@.##.#.#.#.#.##.@',
-        '@.#H.#.....#.H#.@',
-        '@.#..###.###..#.@',
-        '@...#...E...#...@',
-        '@.###.#.#.#.###.@',
-        '@.#...#...#...#.@',
-        '@.#.###.G.###.#.@',
-        '@...E.......E...@',
-        '@.###.#.#.#.###.@',
-        '@.#...#...#...#.@',
-        '@.#..###.###..#.@',
-        '@.#H.........H#.@',
-        '@.##.###.###.##.@',
-        '@P..G...#...G...@',
-        '@@@@@@@@@@@@@@@@@'
-      ],
-      // y = 2: 2층 바닥 데크 (11×11, x=3..13, z=3..13)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '...H#########H...',
-        '...###########...',
-        '...###.....###...',
-        '...###.###.###...',
-        '...###.###.###...',
-        '...###.###.###...',
-        '...###.###.###...',
-        '...###.....###...',
-        '...###########...',
-        '...###########...',
-        '...H#########H...',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 3: 2층 — 11×11 정원 회랑 (15°)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '........G........',
-        '.................',
-        '.....H.....H.....',
-        '.................',
-        '.................',
-        '...G.........G...',
-        '.................',
-        '.................',
-        '.....H.....H.....',
-        '.................',
-        '........E........',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 4: 3층 바닥 — 7×7 네 귀퉁이 공중 섬 (x=5..11, z=5..11)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.....H#...#H.....',
-        '.....##...##.....',
-        '.................',
-        '.................',
-        '.................',
-        '.....##...##.....',
-        '.....H#...#H.....',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 5: 3층 — 7×7 X/Z 십자 교차 3D 에너지 로프 (45°) + 중앙 사다리 H
-      [
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.....+-----+.....',
-        '.....|.G...|.....',
-        '.....|..|..|.....',
-        '.....+--H--+.....',
-        '.....|..|..|.....',
-        '.....|...G.|.....',
-        '.....+-----+.....',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 6: 4층 옥상 데크 — 5×5 중앙 스카이 정원 (x=6..10, z=6..10)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '......#####......',
-        '......#####......',
-        '......##H##......',
-        '......#####......',
-        '......#####......',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................'
-      ],
-      // y = 7: 4층 옥상 성소 (60° 탑뷰 + 탈출 사다리 S)
-      [
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '........G........',
-        '.................',
-        '......G.S.G......',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................',
-        '.................'
-      ]
-    ]
-  }
-];
-
-export const TOTAL_IMPLEMENTED_STAGES_3D = TOTAL_PLANNED_STAGES_3D;
-
-/* ============================================================================
- * 4단계: 100단계 3D 피라미드 절차적 생성기 (결정론적 시드 + 3D 연결성 보장)
- * ----------------------------------------------------------------------------
- * - Stage 1~3은 검증된 수제 시그니처 스테이지(PROTOTYPE_STAGES_3D)를 그대로 유지합니다.
- * - Stage 4~100은 5개 챕터(각 20스테이지)별 테마·층수·로프·난이도 곡선에 맞춰
- *   결정론적 PRNG(Mulberry32)로 매번 동일한 고품질 3D 피라미드를 생성합니다.
- * - 생성 직후 1층/2층/3층 연결성 보정과 히든 박스·워프 착지점 검증을 수행하여
- *   모든 금괴·탈출 사다리·가드 층간 추격 경로가 100% 열려 있도록 보장합니다.
- * ============================================================================ */
-
-/** 챕터별 스테이지 작명 접두사 / 접미사 사전 (초보자도 챕터 분위기를 직관적으로 파악) */
-const CHAPTER_STAGE_PREFIXES = [
-  ['네온', '사이버', '펄스', '홀로', '플라즈마', '매트릭스', '볼트', '아크', '신스', '벡터'],
-  ['솔라', '지구라트', '사막', '황금', '스핑크스', '태양', '앰버', '오벨리스크', '피라미드', '듄'],
-  ['에메랄드', '행잉', '공중', '로프', '정원', '바인', '캐노피', '비취', '제이드', '가든'],
-  ['아메시스트', '크리스탈', '자수정', '미궁', '스파이어', '보이드', '프리즘', '아스트랄', '팬텀', '오라클'],
-  ['크림슨', '시타델', '요새', '블레이즈', '코어', '임페리얼', '마그마', '타이탄', '오버로드', '파이널']
-];
-
-const CHAPTER_STAGE_SUFFIXES = [
-  ['미로 타워', '회랑', '코어 덱', '아케이드', '래더 존', '센트리', '그리드', '게이트', '챔버', '타워'],
-  ['신전', '피라미드', '볼트', '테라스', '회랑', '성소', '단층', '요새', '아치', '정점'],
-  ['가든', '브릿지', '스파이어', '로프 덱', '테라스', '공중회랑', '정원', '트리플렉스', '아트리움', '성소'],
-  ['라비린스', '스파이어', '볼트', '미궁', '아케이드', '회랑', '성채', '오벨리스크', '타워', '성소'],
-  ['시타델', '요새', '성채', '코어', '아레나', '타워', '단층', '게이트', '왕좌', '성소']
-];
-
-/** 결정론적 32비트 의사난수 생성기 (Mulberry32) — 같은 스테이지 번호면 항상 같은 맵 */
-function createSeededRng(seed) {
-  let state = (seed >>> 0) || 1;
-  return function nextRandom() {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/** [min, max] 정수 난수 */
-function randInt(rng, min, max) {
-  return min + Math.floor(rng() * (max - min + 1));
-}
-
-/** 배열에서 결정론적 1개 선택 */
-function pickOne(rng, arr) {
-  return arr[Math.floor(rng() * arr.length)];
-}
-
-/** 17×17 문자 격자(2D 배열) 생성 헬퍼 */
-function createBlankPlane(size = 17, fill = '.') {
-  return Array.from({ length: size }, () => Array.from({ length: size }, () => fill));
-}
-
-/** 두 좌표 (x1,z1) -> (x2,z2) 사이를 L자형으로 뚫어 1층 미로 연결을 보장 */
-function carveCorridor2D(plane, x1, z1, x2, z2, protectChar = 'H') {
-  let cx = x1;
-  let cz = z1;
-  while (cx !== x2) {
-    if (plane[cz][cx] === '#') plane[cz][cx] = '.';
-    cx += cx < x2 ? 1 : -1;
-  }
-  while (cz !== z2) {
-    if (plane[cz][cx] === '#') plane[cz][cx] = '.';
-    cz += cz < z2 ? 1 : -1;
-  }
-  if (plane[z2][x2] === '#' && plane[z2][x2] !== protectChar) {
-    plane[z2][x2] = '.';
-  }
-}
-
-/** 2D 평면에서 start에서 도달 가능한 칸 집합 계산 (통행 가능 판정 함수 주입) */
-function computeReachable2D(plane, startX, startZ, canPass) {
-  const size = plane.length;
-  const visited = Array.from({ length: size }, () => Array(size).fill(false));
-  if (!canPass(startX, startZ)) return visited;
-  const queue = [[startX, startZ]];
-  visited[startZ][startX] = true;
-  const dirs = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1]
-  ];
-  let head = 0;
-  while (head < queue.length) {
-    const [cx, cz] = queue[head++];
-    for (const [dx, dz] of dirs) {
-      const nx = cx + dx;
-      const nz = cz + dz;
-      if (nx < 0 || nx >= size || nz < 0 || nz >= size) continue;
-      if (visited[nz][nx]) continue;
-      if (!canPass(nx, nz)) continue;
-      visited[nz][nx] = true;
-      queue.push([nx, nz]);
-    }
-  }
-  return visited;
-}
-
-/** X로프('-')와 Z로프('|')를 겹쳐 놓을 때 교차점('+')으로 자동 병합 */
-function setRopeTile(plane, x, z, ropeType) {
-  const cur = plane[z][x];
-  if (cur === 'H' || cur === 'S' || cur === '@' || cur === '#') return;
-  if (cur === '.') {
-    plane[z][x] = ropeType;
-  } else if (cur !== ropeType) {
-    plane[z][x] = '+';
-  }
-}
-
-/** 스테이지 번호(1~100)에 대한 경량 메타데이터 계산 (100개 버튼 UI 빠른 렌더링용) */
 export function getStageMeta3D(stageNumber) {
   const safeNum = Math.max(1, Math.min(TOTAL_IMPLEMENTED_STAGES_3D, parseInt(stageNumber, 10) || 1));
-
-  // 수제 Stage 1~3 메타데이터 그대로 반환
-  if (safeNum <= PROTOTYPE_STAGES_3D.length) {
-    const raw = PROTOTYPE_STAGES_3D[safeNum - 1];
-    const theme =
-      typeof raw.themeIndex === 'number'
-        ? getChapterTheme3DByIndex(raw.themeIndex)
-        : getChapterTheme3DForStage(raw.stageNumber);
-    return {
-      stageNumber: raw.stageNumber,
-      chapterNumber: Math.floor((raw.stageNumber - 1) / 20) + 1,
-      chapterIndex: Math.floor((raw.stageNumber - 1) / 20),
-      name: raw.name,
-      theme,
-      floors: (raw.floorAngles || [0, 15, 60]).length,
-      floorAngles: raw.floorAngles || [0, 15, 60],
-      width: raw.width,
-      height: raw.height,
-      depth: raw.depth,
-      tetrisTargetLines: raw.tetrisTargetLines || 2,
-      hasRopes: safeNum === 3,
-      isHandcrafted: true
-    };
-  }
-
   const chapterIndex = Math.min(CHAPTER_THEMES_3D.length - 1, Math.floor((safeNum - 1) / 20));
   const chapterNumber = chapterIndex + 1;
   const localIdx = (safeNum - 1) % 20; // 0 ~ 19
   const theme = getChapterTheme3DByIndex(chapterIndex);
   const rng = createSeededRng(safeNum * 2654435761 + chapterNumber * 97);
 
-  // Ch1 초반(04~12)은 3층 피라미드로 쾌적하게 입문, 13~20은 3층/4층 혼합, Ch2~Ch5는 4층 피라미드
-  const isFourFloors =
-    chapterNumber >= 2 || (safeNum >= 13 && (safeNum % 2 === 0 || safeNum === 20));
-  const floorAngles = isFourFloors ? [0, 15, 45, 60] : [0, 15, 60];
-  const hasRopes = isFourFloors && (chapterNumber >= 3 || (chapterNumber === 2 && localIdx >= 12));
+  // 1) 챕터별 · 스테이지별 점진적 홀수 맵 크기 (Ch1: 11→19, Ch2: 15→25, Ch3: 17→27, Ch4: 19→29, Ch5: 21→31)
+  const stepPairs = Math.max(1, (theme.maxWidth - theme.minWidth) / 2);
+  const growthSteps = Math.round((localIdx / 19) * stepPairs);
+  const width = toOdd(theme.minWidth + growthSteps * 2, theme.minWidth, theme.maxWidth);
 
-  // 테트리스 관문 목표 줄 수 (챕터별 점진적 상승: 2 -> 3 -> 3~4 -> 4 -> 4~5줄)
+  // 2) 스테이지 진행에 따른 층수 증가 (2층 입문 → 3층 중급 → 4층 최종 피라미드)
+  let floors = 4;
+  if (chapterNumber === 1) {
+    floors = localIdx < 6 ? 2 : localIdx < 14 ? 3 : 4;
+  } else if (chapterNumber === 2) {
+    floors = localIdx < 4 ? 2 : localIdx < 12 ? 3 : 4;
+  } else if (chapterNumber === 3) {
+    floors = localIdx < 8 ? 3 : 4;
+  } else if (chapterNumber === 4) {
+    floors = localIdx < 5 ? 3 : 4;
+  } else {
+    floors = 4;
+  }
+
+  // 안전장치: 맵이 작을 때 4층이 과도하게 좁아지지 않도록 최소 폭 확보
+  const floorAngles =
+    floors === 2 ? [0, 30] : floors === 3 ? [0, 15, 60] : [0, 15, 45, 60];
+
+  // 3) 층간 벽돌 슬래브 두께 (Ch1: 1겹 / Ch2~Ch3: 2겹 / Ch4 전반: 2겹 → 후반: 3겹 / Ch5: 3겹)
+  let slabThickness = 1;
+  if (chapterNumber === 1) slabThickness = 1;
+  else if (chapterNumber === 2 || chapterNumber === 3) slabThickness = 2;
+  else if (chapterNumber === 4) slabThickness = localIdx < 10 ? 2 : 3;
+  else slabThickness = 3;
+
+  const floorSizes = computePyramidFloorSizes(width, floors, slabThickness);
+  const topWalkY = 1 + (floors - 1) * (slabThickness + 1);
+  const height = topWalkY + 1;
+
+  // 4) 공중 로프 도입 여부 (Ch3~Ch5의 4층 맵 또는 Ch2 후반 4층 맵)
+  const hasRopes =
+    floors >= 4 && (chapterNumber >= 3 || (chapterNumber === 2 && localIdx >= 14));
+
+  // 5) 테트리스 최종 관문 목표 줄 수 (Stage 1~6 입문은 1줄로 부담 대폭 완화!)
   let tetrisTargetLines = 2;
-  if (chapterNumber === 1) tetrisTargetLines = localIdx >= 15 ? 3 : 2;
-  else if (chapterNumber === 2) tetrisTargetLines = 3;
-  else if (chapterNumber === 3) tetrisTargetLines = localIdx >= 10 ? 4 : 3;
-  else if (chapterNumber === 4) tetrisTargetLines = 4;
-  else tetrisTargetLines = localIdx >= 14 ? 5 : 4;
+  if (chapterNumber === 1) tetrisTargetLines = localIdx < 6 ? 1 : 2;
+  else if (chapterNumber === 2) tetrisTargetLines = localIdx < 10 ? 2 : 3;
+  else if (chapterNumber === 3) tetrisTargetLines = localIdx < 12 ? 3 : 4;
+  else if (chapterNumber === 4) tetrisTargetLines = localIdx < 14 ? 3 : 4;
+  else tetrisTargetLines = localIdx < 12 ? 4 : 5;
 
+  // 6) 밸런스 파라미터 (1단계는 여유롭게, 5단계로 갈수록 팽팽하게)
+  const progressRatio = (safeNum - 1) / 99;
+  const guardSpeedRatio = Number((0.62 + progressRatio * 0.26).toFixed(3));
+  const holeDuration = slabThickness === 1 ? 5.8 : slabThickness === 2 ? 9.2 : 13.0;
+  const wolfStartCharges = theme.wolfStartCharges;
+  const powerDuration = theme.powerDuration;
+
+  // 7) 스테이지 이름 생성 (입문 1~3탄은 상징적인 타이틀 유지)
   const prefixes = CHAPTER_STAGE_PREFIXES[chapterIndex];
   const suffixes = CHAPTER_STAGE_SUFFIXES[chapterIndex];
   const pWord = prefixes[(localIdx + randInt(rng, 0, prefixes.length - 1)) % prefixes.length];
   const sWord = suffixes[(localIdx * 3 + randInt(rng, 0, suffixes.length - 1)) % suffixes.length];
-  const name =
-    safeNum === 100
-      ? '크림슨 파이널 코어 100'
-      : safeNum % 20 === 0
-        ? `${theme.shortName} 최종 관문`
-        : `${pWord} ${sWord}`;
+  let name;
+  if (safeNum === 1) name = '네온 입문 미로 타워';
+  else if (safeNum === 2) name = '사이버 2층 볼트';
+  else if (safeNum === 3) name = '프리즘 팩맨 회랑';
+  else if (safeNum === 21) name = '솔라 이중벽돌 입문';
+  else if (safeNum === 71) name = '아메시스트 심층 3단탑';
+  else if (safeNum === 100) name = '크림슨 파이널 코어 100';
+  else if (safeNum % 20 === 0) name = `${theme.shortName} 최종 관문`;
+  else name = `${pWord} ${sWord}`;
 
   return {
     stageNumber: safeNum,
@@ -922,14 +473,20 @@ export function getStageMeta3D(stageNumber) {
     chapterIndex,
     name,
     theme,
-    floors: floorAngles.length,
+    floors,
     floorAngles,
-    width: 17,
-    height: isFourFloors ? 8 : 6,
-    depth: 17,
+    floorSizes,
+    slabThickness,
+    width,
+    height,
+    depth: width,
     tetrisTargetLines,
     hasRopes,
-    isHandcrafted: false
+    wolfStartCharges,
+    guardSpeedRatio,
+    holeDuration,
+    powerDuration,
+    isHandcrafted: safeNum <= 3
   };
 }
 
@@ -944,13 +501,13 @@ export function getChapterStagesMeta3D(chapterIndex) {
   return list;
 }
 
-/** 생성된 스테이지 원시 데이터 캐시 (반복 로드 시 즉시 반환) */
+/** 생성된 스테이지 원시 데이터 캐시 */
 const GENERATED_STAGE_CACHE = new Map();
 
 /**
- * Stage 4~100 결정론적 3D 피라미드 원시 정의 생성기
- * - 모든 층의 연결성(1층 미로 2D BFS, 2~4층 바닥 연결성, 로프 교차점 '+')과
- *   히든 박스·워프 착지점 안전성, 플레이어 정면 개방을 구조적으로 100% 보장합니다.
+ * 스테이지 1~100 통합 결정론적 3D 피라미드 생성기 (v4.0)
+ * - 가변 크기(11×11 ~ 31×31), 가변 층수(2~4층), 가변 벽돌 두께(1~3겹)를 모두 일반화하여
+ *   모든 금괴·울펜 충전 박스·탈출구·가드 추격 경로·다단 굴착 히든 박스의 100% 유효성을 보장합니다.
  */
 function generateProceduralStage3D(stageNumber) {
   if (GENERATED_STAGE_CACHE.has(stageNumber)) {
@@ -958,24 +515,88 @@ function generateProceduralStage3D(stageNumber) {
   }
 
   const meta = getStageMeta3D(stageNumber);
-  const { chapterNumber, chapterIndex, floorAngles, height, tetrisTargetLines, hasRopes, name } = meta;
-  const isFourFloors = floorAngles.length === 4;
-  const localIdx = (stageNumber - 1) % 20;
-  const rng = createSeededRng(stageNumber * 1103515245 + 12345);
-  const W = 17;
+  const {
+    chapterNumber,
+    chapterIndex,
+    floors,
+    floorAngles,
+    floorSizes,
+    slabThickness,
+    width: W,
+    height,
+    tetrisTargetLines,
+    hasRopes,
+    wolfStartCharges,
+    guardSpeedRatio,
+    holeDuration,
+    powerDuration,
+    name
+  } = meta;
 
-  // 레이어 배열 (0 ~ height-1) 초기화
+  const localIdx = (stageNumber - 1) % 20;
+  const rng = createSeededRng(stageNumber * 1103515245 + 12345 + slabThickness * 7919);
+  const center = (W - 1) >> 1;
+
+  // 각 층의 정확한 활동 높이(walkY), 슬래브 상·하단, 가로·세로 경계(minC..maxC) 계산
+  const floorInfos = floorSizes.map((size, idx) => {
+    const half = (size - 1) >> 1;
+    const walkY = 1 + idx * (slabThickness + 1);
+    const slabBottomY = idx === 0 ? 0 : walkY - slabThickness;
+    const slabTopY = walkY - 1;
+    return {
+      index: idx,
+      floorNumber: idx + 1,
+      size,
+      half,
+      minC: center - half,
+      maxC: center + half,
+      walkY,
+      slabBottomY,
+      slabTopY
+    };
+  });
+
+  // 3D 레이어 배열 초기화
   const planes = Array.from({ length: height }, () => createBlankPlane(W, '.'));
 
-  // y = 0: 17×17 티타늄 기반암
+  // y = 0: W×W 티타늄 기반암 ('@')
   for (let z = 0; z < W; z += 1) {
     for (let x = 0; x < W; x += 1) {
       planes[0][z][x] = '@';
     }
   }
 
+  // 헬퍼: 특정 층(fIdx >= 1)의 바닥 슬래브 전체 두께(slabBottomY..slabTopY)에 같은 타일 채우기
+  const setSlabColumn = (fIdx, x, z, ch) => {
+    const info = floorInfos[fIdx];
+    for (let y = info.slabBottomY; y <= info.slabTopY; y += 1) {
+      planes[y][z][x] = ch;
+    }
+  };
+
+  // 헬퍼: lowerFloor -> upperFloor 로 올라가는 다층 관통 사다리 배치
+  const placeVerticalLadder = (lowerIdx, upperIdx, lx, lz) => {
+    const lowY = floorInfos[lowerIdx].walkY;
+    const highY = floorInfos[upperIdx].walkY;
+    // lower층 발밑이 허공이면 벽돌로 받침 (1층은 기반암 '@'이므로 제외)
+    if (lowerIdx >= 1) {
+      const lowDeckY = floorInfos[lowerIdx].slabTopY;
+      if (planes[lowDeckY][lz][lx] === '.') {
+        setSlabColumn(lowerIdx, lx, lz, '#');
+      }
+    }
+    // lowY부터 highY-1까지(하층 통로 + 상층 슬래브 1~3겹 전체) 사다리 'H' 관통!
+    for (let y = lowY; y < highY; y += 1) {
+      planes[y][lz][lx] = 'H';
+    }
+    // 상층 착지 칸(highY)이 벽돌로 막혀 있으면 개방
+    if (planes[highY][lz][lx] === '#') {
+      planes[highY][lz][lx] = '.';
+    }
+  };
+
   // ==========================================================================
-  // 1. 1층 (y = 1): 17×17 울펜슈타인 × Pac-Man 대칭 미로
+  // 1. 1층 (y = 1): W×W 울펜슈타인 × Pac-Man 대칭 미로 (초반 단순 → 후반 복잡)
   // ==========================================================================
   const f1 = planes[1];
   for (let i = 0; i < W; i += 1) {
@@ -985,95 +606,126 @@ function generateProceduralStage3D(stageNumber) {
     f1[i][W - 1] = '@';
   }
 
-  // 1층→2층 사다리 4곳 레이아웃 패턴 (시드별 다양화: 4코너 / 4방 중앙 / 대각 비대칭)
-  const f1LadderPresets = [
-    [
-      [3, 3],
-      [13, 3],
-      [3, 13],
-      [13, 13]
-    ],
-    [
-      [3, 5],
-      [13, 5],
-      [3, 11],
-      [13, 11]
-    ],
-    [
-      [5, 3],
-      [11, 3],
-      [5, 13],
-      [11, 13]
-    ],
-    [
-      [3, 8],
-      [13, 8],
-      [8, 3],
-      [3, 13],
-      [13, 13]
-    ]
-  ];
-  const f1Ladders = f1LadderPresets[(stageNumber + chapterIndex) % f1LadderPresets.length];
+  // 1단계 초반은 벽 밀도를 낮춰 시원하고 쉽게, 후반/고챕터로 갈수록 복잡한 미로 형성
+  const complexityProgress = Math.min(1, (chapterIndex * 0.22) + (localIdx / 19) * 0.28);
+  const mazeDensity = stageNumber <= 3
+    ? 0.14 + (stageNumber - 1) * 0.03
+    : Math.min(0.45, 0.22 + complexityProgress * 0.45);
+  const gridNodeProb = stageNumber <= 4 ? 0.55 : Math.min(0.95, 0.68 + complexityProgress * 0.4);
 
-  // 대칭 팩맨 벽돌 블록 생성 (밀도: 챕터 1~5에 따라 0.30 -> 0.44로 점진 상승)
-  const mazeDensity = Math.min(0.46, 0.31 + chapterIndex * 0.03 + (localIdx % 5) * 0.012);
-  for (let z = 2; z <= 14; z += 1) {
-    for (let x = 2; x <= 8; x += 1) {
+  for (let z = 2; z <= W - 3; z += 1) {
+    for (let x = 2; x <= center; x += 1) {
       const mx = W - 1 - x;
-      // 짝수 행/열 격자 기반 팩맨 기둥 + 시드 변형
       const isGridNode = x % 2 === 0 && z % 2 === 0;
-      const isWallRoll = rng() < mazeDensity;
-      if (isGridNode || isWallRoll) {
+      const placeWall = (isGridNode && rng() < gridNodeProb) || rng() < mazeDensity;
+      if (placeWall) {
         f1[z][x] = '#';
         f1[z][mx] = '#';
       }
     }
   }
 
-  // 외곽 순환 회랑(x=1,15 / z=1,15) 및 중앙 십자 보조 통로 확보 (팩맨식 시원한 루프 주행!)
-  for (let i = 1; i <= 15; i += 1) {
+  // 외곽 순환 회랑 (x=1, W-2 / z=1, W-2) 완전 개방 — 팩맨식 시원한 도주 루프!
+  for (let i = 1; i <= W - 2; i += 1) {
     f1[1][i] = '.';
-    f1[15][i] = '.';
+    f1[W - 2][i] = '.';
     f1[i][1] = '.';
-    f1[i][15] = '.';
+    f1[i][W - 2] = '.';
   }
-  // 내부 순환 링 (x=4,12 또는 z=5,11) 일부 개방
-  const innerRingZ1 = 5 + (stageNumber % 2);
-  const innerRingZ2 = 16 - innerRingZ1;
-  for (let x = 2; x <= 14; x += 1) {
-    if (rng() < 0.78) f1[innerRingZ1][x] = '.';
-    if (rng() < 0.78) f1[innerRingZ2][x] = '.';
-  }
-  for (let z = 2; z <= 14; z += 1) {
-    if (rng() < 0.72) {
-      f1[z][4] = '.';
-      f1[z][12] = '.';
+
+  // 내부 순환 링 (맵 크기에 비례해 1~2개 링 개방)
+  const ringOffset = Math.max(3, Math.floor((W - 2) * 0.28));
+  const ringA = ringOffset;
+  const ringB = W - 1 - ringOffset;
+  if (ringA < center) {
+    const openProb = stageNumber <= 6 ? 0.92 : 0.78;
+    for (let i = 2; i <= W - 3; i += 1) {
+      if (rng() < openProb) f1[ringA][i] = '.';
+      if (rng() < openProb) f1[ringB][i] = '.';
+      if (rng() < openProb) f1[i][ringA] = '.';
+      if (rng() < openProb) f1[i][ringB] = '.';
     }
   }
 
-  // 플레이어 시작 지점 (8, 1, 14) 및 정면 북쪽 진입 통로(z=13, 12, 11) + 좌우 회피 통로 확실히 개방!
-  const playerX = 8;
-  const playerZ = 14;
-  f1[14][8] = '.';
-  f1[13][8] = '.';
-  f1[12][8] = '.';
-  f1[11][8] = '.';
-  f1[14][7] = '.';
-  f1[14][9] = '.';
-  f1[13][7] = '.';
-  f1[13][9] = '.';
+  // 1단계 초반(01~06)은 중앙 십자 통로도 넓게 열어 길 찾기를 아주 직관적으로!
+  if (chapterNumber === 1 && localIdx < 6) {
+    for (let i = 1; i <= W - 2; i += 1) {
+      f1[center][i] = '.';
+      f1[i][center] = '.';
+    }
+  }
 
-  // 1층→2층 사다리 배치 및 사다리 인접 4방향 중 최소 2곳 개방
+  // 플레이어 시작 지점: 남쪽 중앙 (center, 1, W - 2 또는 W - 3) & 정면 북쪽 진입 통로 확실히 개방!
+  const playerX = center;
+  const playerZ = W >= 13 ? W - 3 : W - 2;
+  for (let dz = 0; dz <= 3; dz += 1) {
+    const nz = playerZ - dz;
+    if (nz >= 1) f1[nz][playerX] = '.';
+  }
+  if (playerX - 1 >= 1) {
+    f1[playerZ][playerX - 1] = '.';
+    if (playerZ - 1 >= 1) f1[playerZ - 1][playerX - 1] = '.';
+  }
+  if (playerX + 1 <= W - 2) {
+    f1[playerZ][playerX + 1] = '.';
+    if (playerZ - 1 >= 1) f1[playerZ - 1][playerX + 1] = '.';
+  }
+
+  // 1층→2층 사다리 배치 후보 (2층 영역 내부 코너/중앙 변에 2~4개 배치)
+  const f2Info = floorInfos[1];
+  const f1ToF2Presets = [
+    [
+      [f2Info.minC, f2Info.minC],
+      [f2Info.maxC, f2Info.minC],
+      [f2Info.minC, f2Info.maxC],
+      [f2Info.maxC, f2Info.maxC]
+    ],
+    [
+      [center, f2Info.minC],
+      [f2Info.minC, center],
+      [f2Info.maxC, center],
+      [center, f2Info.maxC]
+    ],
+    [
+      [f2Info.minC, f2Info.minC],
+      [f2Info.maxC, f2Info.maxC],
+      [f2Info.maxC, f2Info.minC],
+      [f2Info.minC, f2Info.maxC]
+    ]
+  ];
+  const rawF1Ladders = f1ToF2Presets[(stageNumber + chapterIndex) % f1ToF2Presets.length];
+  // 2층 입문 스테이지는 2개~3개, 3~4층은 4개 배치 (플레이어 스폰과 겹치지 않게 필터링)
+  const f1LadderLimit = floors === 2 ? 2 : W >= 17 ? 4 : 3;
+  const f1Ladders = [];
+  for (const [lx, lz] of rawF1Ladders) {
+    if (f1Ladders.length >= f1LadderLimit) break;
+    if (lx === playerX && lz === playerZ) continue;
+    if (lx === playerX && lz === playerZ - 1) continue;
+    f1Ladders.push([lx, lz]);
+  }
+  if (f1Ladders.length === 0) {
+    f1Ladders.push([f2Info.minC, f2Info.minC], [f2Info.maxC, f2Info.minC]);
+  }
+
+  // 1층 사다리 인접 4방향 통로 개방
   for (const [lx, lz] of f1Ladders) {
     f1[lz][lx] = 'H';
     if (lx > 1 && f1[lz][lx - 1] === '#') f1[lz][lx - 1] = '.';
-    if (lx < 15 && f1[lz][lx + 1] === '#') f1[lz][lx + 1] = '.';
+    if (lx < W - 2 && f1[lz][lx + 1] === '#') f1[lz][lx + 1] = '.';
     if (lz > 1 && f1[lz - 1][lx] === '#') f1[lz - 1][lx] = '.';
+    if (lz < W - 2 && f1[lz + 1][lx] === '#') f1[lz + 1][lx] = '.';
   }
 
-  // 1층 2D BFS로 플레이어 스폰에서 모든 사다리 및 4코너까지 100% 연결 보장
+  // 1층 2D BFS 연결성 100% 보장
   const isF1Passable = (x, z) => f1[z][x] !== '@' && f1[z][x] !== '#';
-  const f1MustReach = [...f1Ladders, [1, 1], [15, 1], [1, 15], [15, 15], [8, 8]];
+  const f1MustReach = [
+    ...f1Ladders,
+    [1, 1],
+    [W - 2, 1],
+    [1, W - 2],
+    [W - 2, W - 2],
+    [center, center]
+  ];
   let f1Reach = computeReachable2D(f1, playerX, playerZ, isF1Passable);
   for (const [tx, tz] of f1MustReach) {
     if (!f1Reach[tz][tx]) {
@@ -1083,404 +735,405 @@ function generateProceduralStage3D(stageNumber) {
   }
 
   // ==========================================================================
-  // 2. 2층 바닥 데크 (y = 2, 11×11: x=3..13, z=3..13) & 2층 활동 공간 (y = 3)
+  // 2. 2층 ~ 최상층 피라미드 데크 (1~3겹 다층 벽돌 슬래브), 사다리, 로프 구축
   // ==========================================================================
-  const f2Deck = planes[2];
-  const f2Space = planes[3];
-  for (let z = 3; z <= 13; z += 1) {
-    for (let x = 3; x <= 13; x += 1) {
-      f2Deck[z][x] = '#';
-    }
-  }
+  const floorLaddersUp = Array.from({ length: floors }, () => []);
+  floorLaddersUp[0] = f1Ladders;
+  const floorReachMaps = [f1Reach];
 
-  // 2층 바닥 장식용 전략 중공(Hollow Atrium) — 4방 테라스와 중앙 다리는 보존해 100% 연결 유지
-  const f2HollowStyle = (stageNumber + chapterNumber) % 4;
-  if (f2HollowStyle === 0) {
-    // 4개 소형 채광창 (x=5..6, z=5..6 등 대칭)
-    for (const [hx, hz] of [
-      [5, 5],
-      [11, 5],
-      [5, 11],
-      [11, 11]
-    ]) {
-      f2Deck[hz][hx] = '.';
-    }
-  } else if (f2HollowStyle === 1) {
-    // 남·북 채광 슬릿
-    for (let x = 6; x <= 10; x += 1) {
-      if (x !== 8) {
-        f2Deck[5][x] = '.';
-        f2Deck[11][x] = '.';
+  for (let fIdx = 1; fIdx < floors; fIdx += 1) {
+    const info = floorInfos[fIdx];
+    const isTop = fIdx === floors - 1;
+    const deckPlane = planes[info.slabTopY];
+    const spacePlane = planes[info.walkY];
+
+    // 2-1. 기본 바닥 슬래브 (slabBottomY..slabTopY 전체 1~3겹 벽돌 채우기)
+    for (let z = info.minC; z <= info.maxC; z += 1) {
+      for (let x = info.minC; x <= info.maxC; x += 1) {
+        setSlabColumn(fIdx, x, z, '#');
       }
     }
-  } else if (f2HollowStyle === 2) {
-    // 동·서 채광 슬릿
-    for (let z = 6; z <= 10; z += 1) {
-      if (z !== 8) {
-        f2Deck[z][5] = '.';
-        f2Deck[z][11] = '.';
-      }
-    }
-  } else {
-    // 중앙 4코너 아트리움 개방 (Ch3~Ch5 입체감 극대화)
-    for (const [hx, hz] of [
-      [5, 6],
-      [11, 6],
-      [5, 10],
-      [11, 10],
-      [6, 5],
-      [10, 5],
-      [6, 11],
-      [10, 11]
-    ]) {
-      f2Deck[hz][hx] = '.';
-    }
-  }
 
-  // 1층→2층 사다리를 y=2 데크에 관통 배치
-  for (const [lx, lz] of f1Ladders) {
-    f2Deck[lz][lx] = 'H';
-  }
-
-  // 2층→3층 사다리 좌표 선정
-  // 3층 피라미드(3층이 5×5: x=6..10, z=6..10) vs 4층 피라미드(3층이 7×7: x=5..11, z=5..11)
-  let f2ToF3Ladders;
-  if (!isFourFloors) {
-    const p3Presets = [
-      [
-        [6, 6],
-        [10, 10]
-      ],
-      [
-        [10, 6],
-        [6, 10]
-      ],
-      [
-        [8, 6],
-        [8, 10]
-      ],
-      [
-        [6, 8],
-        [10, 8]
-      ]
-    ];
-    f2ToF3Ladders = p3Presets[stageNumber % p3Presets.length];
-  } else {
-    const p4Presets = [
-      [
-        [5, 5],
-        [11, 11]
-      ],
-      [
-        [11, 5],
-        [5, 11]
-      ],
-      [
-        [5, 5],
-        [11, 5],
-        [8, 11]
-      ],
-      [
-        [5, 11],
-        [11, 11],
-        [8, 5]
-      ]
-    ];
-    f2ToF3Ladders = p4Presets[(stageNumber + chapterIndex) % p4Presets.length];
-  }
-
-  // 2층→3층 사다리 발밑(y=2)이 벽돌인지 보장하고 y=3에 'H' 배치
-  for (const [lx, lz] of f2ToF3Ladders) {
-    if (f2Deck[lz][lx] !== 'H') f2Deck[lz][lx] = '#';
-    f2Space[lz][lx] = 'H';
-  }
-
-  // 2층 데크(y=2) 연결성 보정: 첫 번째 1층 사다리에서 모든 2층 사다리·외곽 테라스 연결 보장
-  const isF2Walkable = (x, z) => (f2Deck[z][x] === '#' || f2Deck[z][x] === 'H') && f2Space[z][x] !== '#';
-  let f2Reach = computeReachable2D(f2Deck, f1Ladders[0][0], f1Ladders[0][1], isF2Walkable);
-  for (const [tx, tz] of [...f1Ladders, ...f2ToF3Ladders]) {
-    if (!f2Reach[tz][tx]) {
-      let cx = f1Ladders[0][0];
-      let cz = f1Ladders[0][1];
-      while (cx !== tx) {
-        if (f2Deck[cz][cx] === '.') f2Deck[cz][cx] = '#';
-        cx += cx < tx ? 1 : -1;
-      }
-      while (cz !== tz) {
-        if (f2Deck[cz][cx] === '.') f2Deck[cz][cx] = '#';
-        cz += cz < tz ? 1 : -1;
-      }
-      f2Reach = computeReachable2D(f2Deck, f1Ladders[0][0], f1Ladders[0][1], isF2Walkable);
-    }
-  }
-
-  // 2층 활동 공간(y=3)에 전략 장식 벽돌 기둥 2~4개 추가 (동선·사다리 비간섭 위치만!)
-  const f2PillarCandidates = [
-    [4, 8],
-    [12, 8],
-    [8, 4],
-    [8, 12],
-    [6, 8],
-    [10, 8],
-    [8, 6],
-    [8, 10]
-  ];
-  let pillarsPlaced = 0;
-  for (const [px, pz] of f2PillarCandidates) {
-    if (pillarsPlaced >= (chapterNumber >= 4 ? 4 : 2)) break;
-    if (rng() > 0.45) continue;
-    if (f2Deck[pz][px] !== '#' || f2Space[pz][px] !== '.') continue;
-    // 사다리 인접 칸은 피함
-    const nearLadder = [...f1Ladders, ...f2ToF3Ladders].some(
-      ([lx, lz]) => Math.abs(lx - px) + Math.abs(lz - pz) <= 1
-    );
-    if (nearLadder) continue;
-    f2Space[pz][px] = '#';
-    // 기둥 배치 후에도 2층 전체 사다리 연결성이 유지되는지 즉시 검증
-    const checkReach = computeReachable2D(f2Deck, f1Ladders[0][0], f1Ladders[0][1], isF2Walkable);
-    const allOk = [...f1Ladders, ...f2ToF3Ladders].every(([lx, lz]) => checkReach[lz][lx]);
-    if (!allOk) {
-      f2Space[pz][px] = '.';
-    } else {
-      pillarsPlaced += 1;
-    }
-  }
-
-  // ==========================================================================
-  // 3. 3층 (y = 4 바닥, y = 5 공간) & (4층 맵인 경우) 4층 (y = 6 바닥, y = 7 옥상)
-  // ==========================================================================
-  const f3Deck = planes[4];
-  const f3Space = planes[5];
-  let topFloorY = 5;
-  let topDeck = f3Deck;
-  let topSpace = f3Space;
-  let f3ToF4Ladders = [];
-
-  if (!isFourFloors) {
-    // [3층 피라미드]: y=4는 5×5 정상 바닥 (x=6..10, z=6..10), y=5는 정상 성소
-    for (let z = 6; z <= 10; z += 1) {
-      for (let x = 6; x <= 10; x += 1) {
-        f3Deck[z][x] = '#';
-      }
-    }
-    for (const [lx, lz] of f2ToF3Ladders) {
-      f3Deck[lz][lx] = 'H';
-    }
-    f3Space[8][8] = 'S';
-  } else {
-    // [4층 피라미드]: y=4는 7×7 중간 회랑 (x=5..11, z=5..11)
-    topFloorY = 7;
-    topDeck = planes[6];
-    topSpace = planes[7];
-
-    if (hasRopes && stageNumber % 2 === 1) {
-      // [에메랄드/아메시스트/크림슨 로프 스파이어 변형]:
-      // 4코너 섬(3×3 또는 2×2) + 중앙 발판(3×3)을 배치하고 사이를 X/Z 교차 에너지 로프로 연결!
-      for (let z = 5; z <= 11; z += 1) {
-        for (let x = 5; x <= 11; x += 1) {
-          const inCorner =
-            (x <= 6 && z <= 6) ||
-            (x >= 10 && z <= 6) ||
-            (x <= 6 && z >= 10) ||
-            (x >= 10 && z >= 10);
-          const inCenter = x >= 7 && x <= 9 && z >= 7 && z <= 9;
-          if (inCorner || inCenter) {
-            f3Deck[z][x] = '#';
+    // 2-2. 중간층 입체 아트리움 / 공중 로프 변형 (최상층은 탄탄한 정상 성소로 유지)
+    if (!isTop) {
+      const useRopeLayer = hasRopes && fIdx === floors - 2 && info.size >= 7;
+      if (useRopeLayer && stageNumber % 2 === 1) {
+        // [교차 로프 스파이어 변형]: 4코너 섬 + 중앙 3×3 발판 유지, 사이 공간은 중공 + 교차 로프('+')!
+        const cornerW = Math.max(2, Math.floor(info.size / 4));
+        const cHalf = info.size >= 11 ? 2 : 1;
+        for (let z = info.minC; z <= info.maxC; z += 1) {
+          for (let x = info.minC; x <= info.maxC; x += 1) {
+            const inCorner =
+              (x < info.minC + cornerW && z < info.minC + cornerW) ||
+              (x > info.maxC - cornerW && z < info.minC + cornerW) ||
+              (x < info.minC + cornerW && z > info.maxC - cornerW) ||
+              (x > info.maxC - cornerW && z > info.maxC - cornerW);
+            const inCenter = Math.abs(x - center) <= cHalf && Math.abs(z - center) <= cHalf;
+            if (!inCorner && !inCenter) {
+              setSlabColumn(fIdx, x, z, '.');
+            }
+          }
+        }
+        // 외곽 둘레 및 중앙 십자 로프 배치 ('+' 자동 병합)
+        for (let x = info.minC; x <= info.maxC; x += 1) {
+          setRopeTile(spacePlane, x, info.minC, '-');
+          setRopeTile(spacePlane, x, info.maxC, '-');
+          setRopeTile(spacePlane, x, center, '-');
+        }
+        for (let z = info.minC; z <= info.maxC; z += 1) {
+          setRopeTile(spacePlane, info.minC, z, '|');
+          setRopeTile(spacePlane, info.maxC, z, '|');
+          setRopeTile(spacePlane, center, z, '|');
+        }
+      } else if (info.size >= 9) {
+        // 일반 중간층 채광 중공(Hollow Atrium) — 2~3겹 맵에서는 다단 굴착 영역을 넉넉히 남기기 위해 소형 채광창만 개방
+        const hollowOff = Math.max(2, Math.floor(info.half * 0.55));
+        const hollowStyle = (stageNumber + chapterNumber + fIdx) % 3;
+        if (hollowStyle === 0) {
+          const pts = [
+            [center - hollowOff, center - hollowOff],
+            [center + hollowOff, center - hollowOff],
+            [center - hollowOff, center + hollowOff],
+            [center + hollowOff, center + hollowOff]
+          ];
+          for (const [hx, hz] of pts) {
+            setSlabColumn(fIdx, hx, hz, '.');
+          }
+        } else if (hollowStyle === 1) {
+          for (let d = -1; d <= 1; d += 2) {
+            setSlabColumn(fIdx, center + d * hollowOff, center - 1, '.');
+            setSlabColumn(fIdx, center + d * hollowOff, center + 1, '.');
+          }
+          if (useRopeLayer) {
+            for (let x = center - hollowOff; x <= center + hollowOff; x += 1) {
+              setRopeTile(spacePlane, x, center - 1, '-');
+              setRopeTile(spacePlane, x, center + 1, '-');
+            }
+          }
+        } else {
+          for (let d = -1; d <= 1; d += 2) {
+            setSlabColumn(fIdx, center - 1, center + d * hollowOff, '.');
+            setSlabColumn(fIdx, center + 1, center + d * hollowOff, '.');
+          }
+          if (useRopeLayer) {
+            for (let z = center - hollowOff; z <= center + hollowOff; z += 1) {
+              setRopeTile(spacePlane, center - 1, z, '|');
+              setRopeTile(spacePlane, center + 1, z, '|');
+            }
           }
         }
       }
-      // 3층 외곽 둘레 X/Z 로프 연결 + 중앙 축 로프 교차 ('+' 자동 병합!)
-      for (let x = 5; x <= 11; x += 1) {
-        setRopeTile(f3Space, x, 5, '-');
-        setRopeTile(f3Space, x, 11, '-');
-        setRopeTile(f3Space, x, 8, '-');
+    }
+
+    // 2-3. 아래층(fIdx-1)에서 이 층(fIdx)으로 올라오는 사다리 관통 배치
+    const incomingLadders = floorLaddersUp[fIdx - 1];
+    for (const [lx, lz] of incomingLadders) {
+      placeVerticalLadder(fIdx - 1, fIdx, lx, lz);
+    }
+
+    // 2-4. 다음 위층(fIdx+1)으로 올라가는 사다리 좌표 선정
+    let outgoingLadders = [];
+    if (!isTop) {
+      const nextInfo = floorInfos[fIdx + 1];
+      const isNextTop = fIdx + 1 === floors - 1;
+      const nextPresets = isNextTop
+        ? [
+            [
+              [center - 1, center],
+              [center + 1, center]
+            ],
+            [
+              [center, center - 1],
+              [center, center + 1]
+            ],
+            [
+              [nextInfo.minC, nextInfo.minC],
+              [nextInfo.maxC, nextInfo.maxC]
+            ],
+            [
+              [nextInfo.maxC, nextInfo.minC],
+              [nextInfo.minC, nextInfo.maxC]
+            ]
+          ]
+        : [
+            [
+              [nextInfo.minC, nextInfo.minC],
+              [nextInfo.maxC, nextInfo.maxC]
+            ],
+            [
+              [nextInfo.maxC, nextInfo.minC],
+              [nextInfo.minC, nextInfo.maxC]
+            ],
+            [
+              [nextInfo.minC, nextInfo.minC],
+              [nextInfo.maxC, nextInfo.minC],
+              [center, nextInfo.maxC]
+            ],
+            [
+              [nextInfo.minC, nextInfo.maxC],
+              [nextInfo.maxC, nextInfo.maxC],
+              [center, nextInfo.minC]
+            ]
+          ];
+      const chosen = nextPresets[(stageNumber + chapterIndex + fIdx) % nextPresets.length];
+      outgoingLadders = chosen.filter(([lx, lz]) => !(lx === center && lz === center));
+      for (const [lx, lz] of outgoingLadders) {
+        // 사다리 발밑이 슬래브 벽돌인지 보장
+        if (deckPlane[lz][lx] === '.') {
+          setSlabColumn(fIdx, lx, lz, '#');
+        }
       }
-      for (let z = 5; z <= 11; z += 1) {
-        setRopeTile(f3Space, 5, z, '|');
-        setRopeTile(f3Space, 11, z, '|');
-        setRopeTile(f3Space, 8, z, '|');
-      }
+      floorLaddersUp[fIdx] = outgoingLadders;
     } else {
-      // [지구라트/시타델 중공 7×7 테라스 변형]
-      for (let z = 5; z <= 11; z += 1) {
-        for (let x = 5; x <= 11; x += 1) {
-          f3Deck[z][x] = '#';
+      // 최상층 중앙에 탈출 광선 사다리 'S' 배치 (발밑 벽돌 보장)
+      if (deckPlane[center][center] === '.') {
+        setSlabColumn(fIdx, center, center, '#');
+      }
+      spacePlane[center][center] = 'S';
+    }
+
+    // 2-5. 현재 층 2D 이동 가능성 보정 (바닥 '#' / 'H' / 공중 로프 포함)
+    const isFloorWalkable = (x, z) => {
+      if (x < info.minC || x > info.maxC || z < info.minC || z > info.maxC) return false;
+      if (spacePlane[z][x] === '#' || spacePlane[z][x] === '@') return false;
+      const below = deckPlane[z][x];
+      const here = spacePlane[z][x];
+      return (
+        below === '#' ||
+        below === 'H' ||
+        here === '-' ||
+        here === '|' ||
+        here === '+'
+      );
+    };
+
+    const anchor = incomingLadders[0];
+    let fReach = computeReachable2D(deckPlane, anchor[0], anchor[1], isFloorWalkable);
+    const mustConnect = isTop
+      ? [...incomingLadders, [center, center]]
+      : [...incomingLadders, ...outgoingLadders];
+
+    for (const [tx, tz] of mustConnect) {
+      if (!fReach[tz][tx]) {
+        let cx = anchor[0];
+        let cz = anchor[1];
+        while (cx !== tx) {
+          if (deckPlane[cz][cx] === '.') setSlabColumn(fIdx, cx, cz, '#');
+          cx += cx < tx ? 1 : -1;
+        }
+        while (cz !== tz) {
+          if (deckPlane[cz][cx] === '.') setSlabColumn(fIdx, cx, cz, '#');
+          cz += cz < tz ? 1 : -1;
+        }
+        if (deckPlane[tz][tx] === '.') setSlabColumn(fIdx, tx, tz, '#');
+        fReach = computeReachable2D(deckPlane, anchor[0], anchor[1], isFloorWalkable);
+      }
+    }
+
+    // 2-6. 중간층 장식·전략 벽돌 기둥 추가 (스테이지가 올라갈수록 살짝 증가, 동선 비간섭 검증!)
+    if (!isTop && info.size >= 9) {
+      const maxPillars = chapterNumber === 1 && localIdx < 8 ? 1 : Math.min(5, 1 + chapterNumber);
+      let placed = 0;
+      const pillarOffset = Math.max(2, info.half - 1);
+      const pillarCandidates = [
+        [center - pillarOffset, center],
+        [center + pillarOffset, center],
+        [center, center - pillarOffset],
+        [center, center + pillarOffset],
+        [center - 2, center],
+        [center + 2, center],
+        [center, center - 2],
+        [center, center + 2]
+      ].sort(() => rng() - 0.5);
+
+      for (const [px, pz] of pillarCandidates) {
+        if (placed >= maxPillars) break;
+        if (rng() > 0.55) continue;
+        if (px < info.minC + 1 || px > info.maxC - 1 || pz < info.minC + 1 || pz > info.maxC - 1) continue;
+        if (deckPlane[pz][px] !== '#' || spacePlane[pz][px] !== '.') continue;
+        const nearAnyLadder = mustConnect.some(
+          ([lx, lz]) => Math.abs(lx - px) + Math.abs(lz - pz) <= 1
+        );
+        if (nearAnyLadder) continue;
+        spacePlane[pz][px] = '#';
+        const checkReach = computeReachable2D(deckPlane, anchor[0], anchor[1], isFloorWalkable);
+        if (mustConnect.every(([lx, lz]) => checkReach[lz][lx])) {
+          placed += 1;
+          fReach = checkReach;
+        } else {
+          spacePlane[pz][px] = '.';
         }
       }
-      // 내부 중공 포인트 (로프가 있는 챕터는 중공 위를 로프로 가로지름!)
-      const holes3 = [
-        [6, 7],
-        [10, 7],
-        [6, 9],
-        [10, 9]
-      ];
-      for (const [hx, hz] of holes3) {
-        f3Deck[hz][hx] = '.';
-      }
-      if (hasRopes) {
-        for (let x = 6; x <= 10; x += 1) {
-          setRopeTile(f3Space, x, 7, '-');
-          setRopeTile(f3Space, x, 9, '-');
-        }
-      }
     }
 
-    // 2층→3층 사다리를 y=4에 관통
-    for (const [lx, lz] of f2ToF3Ladders) {
-      f3Deck[lz][lx] = 'H';
-      // 사다리 바로 위(y=5)에 로프가 있으면 그대로 두어도 되지만 깔끔하게 개방
-      if (f3Space[lz][lx] === '#') f3Space[lz][lx] = '.';
-    }
-
-    // 3층→4층 사다리 2곳 선정 (중앙 3×3 영역 경계로 4층 5×5 바닥 x=6..10, z=6..10과 정확히 연결!)
-    const f3ToF4Presets = [
-      [
-        [7, 8],
-        [9, 8]
-      ],
-      [
-        [8, 7],
-        [8, 9]
-      ],
-      [
-        [7, 7],
-        [9, 9]
-      ],
-      [
-        [9, 7],
-        [7, 9]
-      ]
-    ];
-    f3ToF4Ladders = f3ToF4Presets[(stageNumber + chapterNumber) % f3ToF4Presets.length];
-
-    // 4층 바닥 데크 (y=6, 5×5: x=6..10, z=6..10)
-    for (let z = 6; z <= 10; z += 1) {
-      for (let x = 6; x <= 10; x += 1) {
-        topDeck[z][x] = '#';
-      }
-    }
-    for (const [lx, lz] of f3ToF4Ladders) {
-      f3Deck[lz][lx] = '#';
-      f3Space[lz][lx] = 'H';
-      topDeck[lz][lx] = 'H';
-    }
-
-    // 4층 정상 탈출 광선 사다리 'S'
-    topSpace[8][8] = 'S';
+    floorReachMaps.push(fReach);
   }
 
   // ==========================================================================
-  // 4. 금괴(G) 배치 — 1층 / 2층 / (3층) / 최상층 균형 배분
+  // 3. 점유 좌표 관리 및 아이템/금괴/가드 배치 헬퍼
   // ==========================================================================
   const occupied = new Set();
   const keyOf = (x, y, z) => `${x},${y},${z}`;
   occupied.add(keyOf(playerX, 1, playerZ));
 
-  const placeGold = (x, y, z) => {
+  const placeItemTile = (x, y, z, tileChar) => {
     const k = keyOf(x, y, z);
     if (occupied.has(k)) return false;
     if (planes[y][z][x] !== '.') return false;
     const below = planes[y - 1][z][x];
     if (below !== '#' && below !== '@' && below !== 'H') return false;
-    planes[y][z][x] = 'G';
+    planes[y][z][x] = tileChar;
     occupied.add(k);
     return true;
   };
 
-  // 1층 첫 금괴: 플레이어 정면 (8, 1, 13)에 항상 배치 → 시작 직후 전진으로 팩맨 빨간 파워 모드!
-  placeGold(8, 1, 13);
+  // ==========================================================================
+  // 4. 금괴(G) 배치 — 1층 첫 금괴(정면) + 층별 균형 배분
+  // ==========================================================================
+  // 1층 플레이어 정면 (playerX, 1, playerZ - 1): 시작 직후 전진으로 팩맨 빨간 파워 모드!
+  placeItemTile(playerX, 1, playerZ - 1, 'G');
 
-  // 1층 추가 금괴 4~6개 (사방 코너 + 미로 중심부)
-  const f1GoldTarget = 5 + (chapterNumber >= 4 ? 2 : chapterNumber >= 2 ? 1 : 0);
-  const f1GoldPool = [
+  // 1층 추가 금괴 (입문은 3~4개, 후반/대형맵은 5~7개)
+  const f1GoldTarget =
+    chapterNumber === 1 && localIdx < 6
+      ? 3
+      : Math.min(7, 4 + chapterIndex + (W >= 23 ? 1 : 0));
+  const f1GoldCandidates = [
     [1, 1],
-    [15, 1],
-    [1, 15],
-    [15, 15],
-    [8, 8],
-    [8, 1],
-    [1, 8],
-    [15, 8],
-    [4, 4],
-    [12, 4],
-    [4, 12],
-    [12, 12]
-  ];
-  // 셔플 후 도달 가능한 빈 칸에 배치
-  const shuffledF1Gold = f1GoldPool.slice().sort(() => rng() - 0.5);
+    [W - 2, 1],
+    [1, W - 2],
+    [W - 2, W - 2],
+    [center, center],
+    [center, 1],
+    [1, center],
+    [W - 2, center],
+    [ringA, ringA],
+    [ringB, ringA],
+    [ringA, ringB],
+    [ringB, ringB]
+  ].sort(() => rng() - 0.5);
+
   let f1GoldCount = 1;
-  for (const [gx, gz] of shuffledF1Gold) {
+  for (const [gx, gz] of f1GoldCandidates) {
     if (f1GoldCount >= f1GoldTarget) break;
+    if (gx < 1 || gx > W - 2 || gz < 1 || gz > W - 2) continue;
     if (!f1Reach[gz][gx]) continue;
     if (Math.abs(gx - playerX) + Math.abs(gz - playerZ) <= 2) continue;
-    if (placeGold(gx, 1, gz)) f1GoldCount += 1;
+    if (placeItemTile(gx, 1, gz, 'G')) f1GoldCount += 1;
   }
 
-  // 2층 금괴 3~4개 (y=3, 데크 위 도달 가능한 위치)
-  const f2GoldTarget = chapterNumber >= 3 ? 4 : 3;
-  const f2GoldCandidates = [
-    [8, 3],
-    [3, 8],
-    [13, 8],
-    [8, 13],
-    [4, 4],
-    [12, 4],
-    [4, 12],
-    [12, 12],
-    [6, 3],
-    [10, 13]
-  ].sort(() => rng() - 0.5);
-  let f2GoldCount = 0;
-  for (const [gx, gz] of f2GoldCandidates) {
-    if (f2GoldCount >= f2GoldTarget) break;
-    if (f2Deck[gz][gx] !== '#' || f2Space[gz][gx] !== '.') continue;
-    if (!f2Reach[gz][gx]) continue;
-    if (placeGold(gx, 3, gz)) f2GoldCount += 1;
-  }
+  // 2층 ~ 최상층 금괴 배치 (층마다 2~4개)
+  for (let fIdx = 1; fIdx < floors; fIdx += 1) {
+    const info = floorInfos[fIdx];
+    const isTop = fIdx === floors - 1;
+    const reach = floorReachMaps[fIdx];
+    const targetCount = isTop
+      ? chapterNumber >= 4
+        ? 3
+        : 2
+      : fIdx === 1
+        ? chapterNumber >= 3
+          ? 4
+          : 3
+        : chapterNumber >= 4
+          ? 3
+          : 2;
 
-  // 3층 금괴 (4층 피라미드일 때만 2~3개)
-  if (isFourFloors) {
-    const f3GoldTarget = chapterNumber >= 4 ? 3 : 2;
-    const f3GoldCandidates = [
-      [5, 6],
-      [11, 6],
-      [5, 10],
-      [11, 10],
-      [6, 5],
-      [10, 11],
-      [6, 11],
-      [10, 5]
+    const candidates = [
+      [info.minC, info.minC],
+      [info.maxC, info.maxC],
+      [info.maxC, info.minC],
+      [info.minC, info.maxC],
+      [center, info.minC],
+      [center, info.maxC],
+      [info.minC, center],
+      [info.maxC, center],
+      [info.minC + 1, info.minC + 1],
+      [info.maxC - 1, info.maxC - 1],
+      [info.maxC - 1, info.minC + 1],
+      [info.minC + 1, info.maxC - 1]
     ].sort(() => rng() - 0.5);
-    let f3GoldCount = 0;
-    for (const [gx, gz] of f3GoldCandidates) {
-      if (f3GoldCount >= f3GoldTarget) break;
-      if (f3Deck[gz][gx] !== '#' || f3Space[gz][gx] !== '.') continue;
-      if (placeGold(gx, 5, gz)) f3GoldCount += 1;
+
+    let count = 0;
+    for (const [gx, gz] of candidates) {
+      if (count >= targetCount) break;
+      if (gx < info.minC || gx > info.maxC || gz < info.minC || gz > info.maxC) continue;
+      if (planes[info.slabTopY][gz][gx] !== '#') continue;
+      if (!reach[gz][gx]) continue;
+      if (placeItemTile(gx, info.walkY, gz, 'G')) count += 1;
+    }
+    // 혹시 모자라면 해당 층 전체 스캔으로 최소 2개 보장
+    if (count < 2) {
+      for (let z = info.minC; z <= info.maxC && count < 2; z += 1) {
+        for (let x = info.minC; x <= info.maxC && count < 2; x += 1) {
+          if (planes[info.slabTopY][z][x] !== '#') continue;
+          if (!reach[z][x]) continue;
+          if (placeItemTile(x, info.walkY, z, 'G')) count += 1;
+        }
+      }
     }
   }
 
-  // 최상층 옥상 금괴 2~3개 (5×5 옥상 대칭 배치)
-  const topGoldSlots =
-    stageNumber % 2 === 0
-      ? [
-          [6, 6],
-          [10, 10],
-          [8, 6]
-        ]
-      : [
-          [10, 6],
-          [6, 10],
-          [8, 10]
-        ];
-  const topGoldTarget = chapterNumber >= 5 ? 3 : 2;
-  let topGoldCount = 0;
-  for (const [gx, gz] of topGoldSlots) {
-    if (topGoldCount >= topGoldTarget) break;
-    if (placeGold(gx, topFloorY, gz)) topGoldCount += 1;
+  // ==========================================================================
+  // 5. 신규 특수 아이템: 울펜슈타인 3D 충전 박스 ('W') 배치
+  // - 스테이지/챕터가 올라갈수록 생성 수 증가 (Ch1: 1개 -> Ch2: 2개 -> Ch3~4: 2~3개 -> Ch5: 3~4개)
+  // ==========================================================================
+  const wolfItemTarget =
+    chapterNumber === 1
+      ? localIdx < 10
+        ? 1
+        : 2
+      : chapterNumber === 2
+        ? 2
+        : chapterNumber === 3
+          ? localIdx < 10
+            ? 2
+            : 3
+          : chapterNumber === 4
+            ? 3
+            : localIdx < 10
+              ? 3
+              : 4;
+
+  let wolfItemsPlaced = 0;
+  // 2층 이상(그리고 대형 맵은 1층 심부에도) 전략 위치에 분산 배치
+  for (let pass = 0; pass < 3 && wolfItemsPlaced < wolfItemTarget; pass += 1) {
+    // 2층 -> 3층 -> 1층 -> 최상층 순으로 고르게 배분
+    const floorOrder = [];
+    for (let f = 1; f < floors; f += 1) floorOrder.push(f);
+    floorOrder.push(0);
+
+    for (const fIdx of floorOrder) {
+      if (wolfItemsPlaced >= wolfItemTarget) break;
+      const info = floorInfos[fIdx];
+      const reach = floorReachMaps[fIdx];
+      const spots = [];
+      const minBound = fIdx === 0 ? 1 : info.minC;
+      const maxBound = fIdx === 0 ? W - 2 : info.maxC;
+
+      for (let z = minBound; z <= maxBound; z += 1) {
+        for (let x = minBound; x <= maxBound; x += 1) {
+          if (!reach[z][x]) continue;
+          if (planes[info.walkY][z][x] !== '.') continue;
+          if (occupied.has(keyOf(x, info.walkY, z))) continue;
+          const below = planes[info.walkY - 1][z][x];
+          if (below !== '#' && below !== '@') continue;
+          // 1층은 스폰 바로 옆 회피
+          if (fIdx === 0 && Math.abs(x - playerX) + Math.abs(z - playerZ) < 4) continue;
+          spots.push([x, z]);
+        }
+      }
+      if (spots.length > 0) {
+        const [wx, wz] = spots[Math.floor(rng() * spots.length)];
+        if (placeItemTile(wx, info.walkY, wz, 'W')) {
+          wolfItemsPlaced += 1;
+        }
+      }
+    }
   }
 
   // ==========================================================================
-  // 5. 플레이어(P) & 3D 추격 가드(E) 배치
+  // 6. 플레이어(P) & 3D 추격 가드(E) 배치 (챕터·스테이지별 완만한 증가!)
   // ==========================================================================
   f1[playerZ][playerX] = 'P';
 
@@ -1495,97 +1148,135 @@ function generateProceduralStage3D(stageNumber) {
     return true;
   };
 
-  // 챕터별 가드 수 (Ch1: 3~4, Ch2: 4~5, Ch3: 4~5, Ch4: 5~6, Ch5: 6)
-  const f1GuardTarget = chapterNumber >= 4 ? 3 : chapterNumber === 1 && localIdx < 8 ? 2 : 3;
-  const f1GuardPool = [
-    [8, 5],
-    [3, 9],
-    [13, 9],
-    [8, 2],
-    [2, 7],
-    [14, 7],
-    [5, 5],
-    [11, 5],
-    [4, 8],
-    [12, 8]
-  ].sort(() => rng() - 0.5);
-  let f1Guards = 0;
-  for (const [gx, gz] of f1GuardPool) {
-    if (f1Guards >= f1GuardTarget) break;
-    if (!f1Reach[gz][gx]) continue;
-    // 시작 지점에서 맨해튼 거리 5 이상 확보해 시작 즉사 방지
-    if (Math.abs(gx - playerX) + Math.abs(gz - playerZ) < 6) continue;
-    if (placeGuard(gx, 1, gz)) f1Guards += 1;
+  // 챕터별 · 스테이지별 가드 목표 수
+  // Ch1: 초반 1명(1층 1명!) → 중반 2명 → 후반 3명
+  // Ch2: 2명 → 4명 | Ch3: 3명 → 5명 | Ch4: 4명 → 6명 | Ch5: 5명 → 7명
+  const minGuardsByCh = [1, 2, 3, 4, 5];
+  const maxGuardsByCh = [3, 4, 5, 6, 7];
+  const totalGuardTarget = Math.round(
+    minGuardsByCh[chapterIndex] +
+      (localIdx / 19) * (maxGuardsByCh[chapterIndex] - minGuardsByCh[chapterIndex])
+  );
+
+  // 층별 가드 분배 (1층 최소 1명, 나머지는 2층·3층·1층에 순환 배분)
+  const guardsPerFloor = Array(floors).fill(0);
+  guardsPerFloor[0] = 1;
+  let remainingGuards = Math.max(0, totalGuardTarget - 1);
+  const distOrder = floors >= 4 ? [1, 0, 2, 1, 0, 2] : floors === 3 ? [1, 0, 1, 2, 0] : [1, 0, 1];
+  let dPtr = 0;
+  while (remainingGuards > 0) {
+    const targetF = distOrder[dPtr % distOrder.length];
+    guardsPerFloor[targetF] += 1;
+    remainingGuards -= 1;
+    dPtr += 1;
   }
 
-  // 2층 가드 (1~2명)
-  const f2GuardTarget = chapterNumber >= 5 ? 2 : 1;
-  const f2GuardPool = [
-    [8, 8],
-    [4, 8],
-    [12, 8],
-    [8, 4],
-    [8, 12],
-    [7, 8],
-    [9, 8]
-  ].sort(() => rng() - 0.5);
-  let f2Guards = 0;
-  for (const [gx, gz] of f2GuardPool) {
-    if (f2Guards >= f2GuardTarget) break;
-    if (!f2Reach[gz][gx]) continue;
-    if (placeGuard(gx, 3, gz)) f2Guards += 1;
+  // 1층 가드 배치 (스폰에서 맨해튼 거리 최소 5 이상 확보해 시작 즉사 원천 차단)
+  const minSpawnDist = W <= 11 ? 5 : 6;
+  const f1GuardSpots = [];
+  for (let z = 1; z <= W - 2; z += 1) {
+    for (let x = 1; x <= W - 2; x += 1) {
+      if (!f1Reach[z][x]) continue;
+      if (f1[z][x] !== '.') continue;
+      if (Math.abs(x - playerX) + Math.abs(z - playerZ) < minSpawnDist) continue;
+      f1GuardSpots.push([x, z]);
+    }
+  }
+  f1GuardSpots.sort(() => rng() - 0.5);
+  let f1Placed = 0;
+  for (const [gx, gz] of f1GuardSpots) {
+    if (f1Placed >= guardsPerFloor[0]) break;
+    if (placeGuard(gx, 1, gz)) f1Placed += 1;
   }
 
-  // 3층 가드 (4층 피라미드일 때 1명)
-  if (isFourFloors && chapterNumber >= 2) {
-    const f3GuardPool = [
-      [8, 8],
-      [6, 6],
-      [10, 10],
-      [10, 6],
-      [6, 10]
-    ].sort(() => rng() - 0.5);
-    for (const [gx, gz] of f3GuardPool) {
-      if (placeGuard(gx, 5, gz)) break;
+  // 2층 이상 가드 배치
+  for (let fIdx = 1; fIdx < floors; fIdx += 1) {
+    const need = guardsPerFloor[fIdx];
+    if (need <= 0) continue;
+    const info = floorInfos[fIdx];
+    const reach = floorReachMaps[fIdx];
+    const spots = [];
+    for (let z = info.minC; z <= info.maxC; z += 1) {
+      for (let x = info.minC; x <= info.maxC; x += 1) {
+        if (!reach[z][x]) continue;
+        if (planes[info.walkY][z][x] !== '.') continue;
+        if (planes[info.slabTopY][z][x] !== '#') continue;
+        spots.push([x, z]);
+      }
+    }
+    spots.sort(() => rng() - 0.5);
+    let placed = 0;
+    for (const [gx, gz] of spots) {
+      if (placed >= need) break;
+      if (placeGuard(gx, info.walkY, gz)) placed += 1;
     }
   }
 
   // ==========================================================================
-  // 6. 히든 박스(Hidden Box) 자동 선정 — 2층 인베이더 / 3층 갤럭시 워프
+  // 7. 히든 박스(Hidden Box) 선정 — 표층(1단) + 심층 다단 굴착(2단/3단) 지원!
   // ==========================================================================
   const hiddenBoxes = [];
 
-  // 안전한 워프 착지점 탐색 헬퍼 (해당 층에서 빈 공간 '.'이고 발밑이 '#' 또는 '@')
-  const findSafeWarpTarget = (targetY, preferredList) => {
-    for (const [wx, wz] of preferredList) {
+  // 안전한 워프 착지점 탐색 (대상 층의 '.' 빈 공간 + 발밑 '#' 또는 '@')
+  const findSafeWarpTarget = (targetFloorIdx) => {
+    const tInfo = floorInfos[targetFloorIdx];
+    const tY = tInfo.walkY;
+    const preferred = [
+      [center, center - 1],
+      [center - 1, center],
+      [center + 1, center],
+      [center, center + 1],
+      [center - 1, center - 1],
+      [center + 1, center + 1],
+      [tInfo.minC, tInfo.minC],
+      [tInfo.maxC, tInfo.maxC]
+    ];
+    for (const [wx, wz] of preferred) {
+      if (wx < tInfo.minC || wx > tInfo.maxC || wz < tInfo.minC || wz > tInfo.maxC) continue;
       if (
-        planes[targetY][wz][wx] === '.' &&
-        (planes[targetY - 1][wz][wx] === '#' || planes[targetY - 1][wz][wx] === '@')
+        planes[tY][wz][wx] === '.' &&
+        (planes[tY - 1][wz][wx] === '#' || planes[tY - 1][wz][wx] === '@')
       ) {
-        return { x: wx, y: targetY, z: wz };
+        return { x: wx, y: tY, z: wz };
       }
     }
-    // 예비 탐색
-    for (let z = 5; z <= 11; z += 1) {
-      for (let x = 5; x <= 11; x += 1) {
+    for (let z = tInfo.minC; z <= tInfo.maxC; z += 1) {
+      for (let x = tInfo.minC; x <= tInfo.maxC; x += 1) {
         if (
-          planes[targetY][z][x] === '.' &&
-          (planes[targetY - 1][z][x] === '#' || planes[targetY - 1][z][x] === '@')
+          planes[tY][z][x] === '.' &&
+          (planes[tY - 1][z][x] === '#' || planes[tY - 1][z][x] === '@')
         ) {
-          return { x, y: targetY, z };
+          return { x, y: tY, z };
         }
       }
     }
-    return { x: 8, y: targetY, z: 7 };
+    return { x: center, y: tY, z: Math.max(tInfo.minC, center - 1) };
   };
 
-  // 해당 바닥 벽돌(x, deckY, z)을 플레이어가 인접 칸에서 실제로 굴착할 수 있는지 확인
-  const isDiggableHiddenBrick = (x, deckY, z, reachMap = null) => {
-    const aboveY = deckY + 1;
-    if (planes[deckY][z][x] !== '#') return false;
-    if (planes[aboveY][z][x] !== '.') return false;
-    if (reachMap && !reachMap[z][x]) return false;
-    // 인접 4방향 중 최소 1칸이 플레이어가 서서 파기 가능한 바닥(#/H) + 빈 공간(.)이어야 함
+  /**
+   * 깊이 D(1, 2, 3)에 묻힌 벽돌 (hx, slabTopY - (D-1), hz)이 실제로 계단식 굴착 가능한지 검증
+   * - depth=1: (hx, slabTopY, hz)가 '#'이고 위가 '.'이며 인접 1칸에서 서서 파기 가능
+   * - depth=2: 표층~2단째가 모두 '#'이고, 인접 1방향으로 2칸 연속 '#' + 위 비어있어야
+   *            (2칸 파고 내려가 2단째 옆칸을 파는 계단식 굴착 100% 가능!)
+   * - depth=3: 인접 1방향으로 3칸 연속 '#' + 위 비어있어야 3단 계단식 굴착 가능!
+   */
+  const isMultiLayerDiggable = (fIdx, hx, hz, depth) => {
+    const info = floorInfos[fIdx];
+    const reach = floorReachMaps[fIdx];
+    if (hx < info.minC || hx > info.maxC || hz < info.minC || hz > info.maxC) return false;
+    if (!reach[hz][hx]) return false;
+
+    const topY = info.slabTopY;
+    const walkY = info.walkY;
+    if (topY - (depth - 1) < info.slabBottomY) return false;
+
+    // 목표 기둥 자체: 표층부터 depth 깊이까지 모두 '#'이고 위 통로(walkY)는 비어있어야 함
+    if (planes[walkY][hz][hx] !== '.') return false;
+    for (let d = 0; d < depth; d += 1) {
+      if (planes[topY - d][hz][hx] !== '#') return false;
+    }
+
+    // 4방향 중 최소 1방향으로 계단식 진입로(depth칸 연속 벽돌 + 위 통로 비어있음) 확인
     const dirs = [
       [1, 0],
       [-1, 0],
@@ -1593,152 +1284,135 @@ function generateProceduralStage3D(stageNumber) {
       [0, -1]
     ];
     return dirs.some(([dx, dz]) => {
-      const nx = x + dx;
-      const nz = z + dz;
-      if (nx < 1 || nx >= W - 1 || nz < 1 || nz >= W - 1) return false;
-      const standFloor = planes[deckY][nz][nx];
-      const standSpace = planes[aboveY][nz][nx];
-      return (standFloor === '#' || standFloor === 'H') && (standSpace === '.' || standSpace === 'G');
+      for (let step = 1; step <= depth; step += 1) {
+        const nx = hx + dx * step;
+        const nz = hz + dz * step;
+        if (nx < info.minC || nx > info.maxC || nz < info.minC || nz > info.maxC) return false;
+        const above = planes[walkY][nz][nx];
+        const standOk = above === '.' || above === 'G' || above === 'W';
+        if (!standOk) return false;
+        // step < depth 칸은 내려갈 구멍이 되므로 depth - step 깊이까지 벽돌이어야 함
+        // 마지막 step === depth 칸은 처음 서서 파는 발판이므로 표층 벽돌('#') 또는 사다리('H')이면 충분
+        if (step < depth) {
+          for (let d = 0; d < depth - step + 1; d += 1) {
+            if (planes[topY - d][nz][nx] !== '#') return false;
+          }
+        } else {
+          if (planes[topY][nz][nx] !== '#' && planes[topY][nz][nx] !== 'H') return false;
+          if (!reach[nz][nx]) return false;
+        }
+      }
+      return true;
     });
   };
 
-  // 2층 히든 박스 (y=2, INVADERS -> 3층 y=5 워프) 2개 선정
-  const f3WarpA = findSafeWarpTarget(5, [
-    [7, 8],
-    [9, 8],
-    [8, 7],
-    [8, 9],
-    [6, 6],
-    [10, 6],
-    [8, 8]
-  ]);
-  const f3WarpB = findSafeWarpTarget(5, [
-    [9, 8],
-    [7, 8],
-    [8, 9],
-    [8, 7],
-    [10, 10],
-    [6, 10],
-    [8, 8]
-  ]);
-  const f2HiddenPool = [
-    [5, 3],
-    [11, 13],
-    [11, 3],
-    [5, 13],
-    [3, 6],
-    [13, 10],
-    [6, 4],
-    [10, 12],
-    [4, 7],
-    [12, 9]
-  ];
-  const f2Picked = [];
-  for (const [hx, hz] of f2HiddenPool) {
-    if (f2Picked.length >= 2) break;
-    if (!isDiggableHiddenBrick(hx, 2, hz, f2Reach)) continue;
-    if (f2Picked.some(([px, pz]) => Math.abs(px - hx) + Math.abs(pz - hz) < 4)) continue;
-    f2Picked.push([hx, hz]);
-  }
-  f2Picked.forEach(([hx, hz], idx) => {
-    const wt = idx === 0 ? f3WarpA : f3WarpB;
-    hiddenBoxes.push({
-      id: `s${stageNumber}-f2-${idx === 0 ? 'a' : 'b'}`,
-      x: hx,
-      y: 2,
-      z: hz,
-      floorNumber: 2,
-      gameType: 'INVADERS',
-      warpTarget: {
-        ...wt,
-        floorNumber: 3,
-        label: isFourFloors ? '3층 공중 회랑' : '3층 정상 성소'
+  /** 특정 층(fIdx)에 원하는 깊이 목록(desiredDepths)대로 히든 박스 선정 */
+  const pickHiddenBoxesForFloor = (fIdx, gameType, desiredDepths, warpFloorIdx, warpLabel) => {
+    const info = floorInfos[fIdx];
+    const warpTarget = findSafeWarpTarget(warpFloorIdx);
+    const candidates = [];
+    for (let z = info.minC; z <= info.maxC; z += 1) {
+      for (let x = info.minC; x <= info.maxC; x += 1) {
+        candidates.push([x, z]);
       }
-    });
-  });
+    }
+    candidates.sort(() => rng() - 0.5);
 
-  // 3층 히든 박스 (y=4, GALAGA -> 4층 y=7 또는 3층 탈출구 앞 워프) 1~2개 선정
-  const galagaTargetY = isFourFloors ? 7 : 5;
-  const galagaTargetFloor = isFourFloors ? 4 : 3;
-  const galagaWarpA = findSafeWarpTarget(galagaTargetY, [
-    [8, 7],
-    [7, 8],
-    [8, 9],
-    [9, 8],
-    [7, 7],
-    [9, 9]
-  ]);
-  const galagaWarpB = findSafeWarpTarget(galagaTargetY, [
-    [8, 9],
-    [9, 8],
-    [8, 7],
-    [7, 8],
-    [9, 7],
-    [7, 9]
-  ]);
-  const f3HiddenPool = isFourFloors
-    ? [
-        [6, 5],
-        [10, 11],
-        [10, 5],
-        [6, 11],
-        [5, 6],
-        [11, 10],
-        [7, 5],
-        [9, 11],
-        [6, 6],
-        [10, 10]
-      ]
-    : [
-        [8, 6],
-        [8, 10],
-        [6, 8],
-        [10, 8],
-        [7, 6],
-        [9, 10]
-      ];
-  const f3HiddenLimit = isFourFloors ? 2 : 1;
-  const f3Picked = [];
-  for (const [hx, hz] of f3HiddenPool) {
-    if (f3Picked.length >= f3HiddenLimit) break;
-    if (!isDiggableHiddenBrick(hx, 4, hz)) continue;
-    if (f3Picked.some(([px, pz]) => Math.abs(px - hx) + Math.abs(pz - hz) < 3)) continue;
-    f3Picked.push([hx, hz]);
-  }
-  f3Picked.forEach(([hx, hz], idx) => {
-    const wt = idx === 0 ? galagaWarpA : galagaWarpB;
-    hiddenBoxes.push({
-      id: `s${stageNumber}-f3-${idx === 0 ? 'a' : 'b'}`,
-      x: hx,
-      y: 4,
-      z: hz,
-      floorNumber: 3,
-      gameType: 'GALAGA',
-      warpTarget: {
-        ...wt,
-        floorNumber: galagaTargetFloor,
-        label: isFourFloors ? '4층 옥상 성소' : '3층 탈출구 앞'
+    const picked = [];
+    for (let i = 0; i < desiredDepths.length; i += 1) {
+      let chosenDepth = Math.min(slabThickness, desiredDepths[i]);
+      let foundPos = null;
+
+      // 목표 깊이로 우선 탐색, 불가 시 한 단계 얕은 깊이로 안전 폴백
+      while (chosenDepth >= 1 && !foundPos) {
+        for (const [hx, hz] of candidates) {
+          if (picked.some((p) => Math.abs(p.x - hx) + Math.abs(p.z - hz) < 3)) continue;
+          if (isMultiLayerDiggable(fIdx, hx, hz, chosenDepth)) {
+            foundPos = [hx, hz];
+            break;
+          }
+        }
+        if (!foundPos) chosenDepth -= 1;
       }
-    });
-  });
 
-  // 챕터별 안내 힌트 생성
-  const hintByChapter = [
-    `1층 팩맨 파워 모드로 돌파하고 2·3층 히든 박스(인베이더·갤럭시)와 테트리스 ${tetrisTargetLines}줄 관문을 공략하세요!`,
-    `4층 솔라 지구라트! 2층 인베이더·3층 갤럭시 워프를 활용하고 가드를 구멍 함정에 유인해 보세요.`,
-    `에메랄드 행잉 가든! 3층 교차 에너지 로프(+)로 층간 추격 가드를 따돌리며 정상으로 오르세요.`,
-    `아메시스트 라비린스! 갇힌 가드의 머리 위를 밟고 건너며 테트리스 ${tetrisTargetLines}줄 관문에 도전하세요.`,
-    `크림슨 시타델 최종 구역! 다층 추격 가드를 압사·함정으로 제압하고 테트리스 ${tetrisTargetLines}줄을 돌파하세요!`
-  ];
+      if (foundPos) {
+        const [hx, hz] = foundPos;
+        const targetY = info.slabTopY - (chosenDepth - 1);
+        picked.push({ x: hx, z: hz });
+        hiddenBoxes.push({
+          id: `s${stageNumber}-f${info.floorNumber}-${i === 0 ? 'a' : 'b'}`,
+          x: hx,
+          y: targetY,
+          z: hz,
+          surfaceY: info.slabTopY,
+          digDepth: chosenDepth,
+          floorNumber: info.floorNumber,
+          gameType,
+          warpTarget: {
+            ...warpTarget,
+            floorNumber: floorInfos[warpFloorIdx].floorNumber,
+            label: warpLabel
+          }
+        });
+      }
+    }
+  };
+
+  // 2층 히든 박스 (INVADERS):
+  // - 2층 맵: 2층 -> 2층 탈출구 앞 보너스 워프
+  // - 3~4층 맵: 2층 -> 3층 공간이동 워프
+  // - 2겹 이상 맵은 1개는 표층(1단), 1개는 심층(2단 또는 3단)으로 다단 굴착 재미 제공!
+  const f2WarpIdx = floors >= 3 ? 2 : 1;
+  const f2WarpLabel =
+    floors === 2 ? '2층 탈출구 앞' : floors === 3 ? '3층 정상 성소' : '3층 공중 회랑';
+  const f2Depths =
+    slabThickness === 1 ? [1, 1] : slabThickness === 2 ? [1, 2] : [2, 3];
+  pickHiddenBoxesForFloor(1, 'INVADERS', f2Depths, f2WarpIdx, f2WarpLabel);
+
+  // 3층 히든 박스 (GALAGA, 3층 이상 맵에서 생성):
+  // - 3층 맵: 3층 -> 3층 탈출구 앞 보너스 워프
+  // - 4층 맵: 3층 -> 4층 옥상 성소 공간이동 워프
+  if (floors >= 3) {
+    const f3WarpIdx = floors >= 4 ? 3 : 2;
+    const f3WarpLabel = floors >= 4 ? '4층 옥상 성소' : '3층 탈출구 앞';
+    const f3Depths =
+      floors >= 4
+        ? slabThickness === 1
+          ? [1, 1]
+          : slabThickness === 2
+            ? [2, 1]
+            : [3, 2]
+        : [Math.min(2, slabThickness)];
+    pickHiddenBoxesForFloor(2, 'GALAGA', f3Depths, f3WarpIdx, f3WarpLabel);
+  }
+
+  // 스테이지별 친절한 한국어 힌트
+  const deepHint =
+    slabThickness >= 3
+      ? '벽돌이 3겹입니다! 2~3칸을 파고 내려가 심층 히든 박스를 발굴해 보세요.'
+      : slabThickness === 2
+        ? '벽돌이 2겹입니다! 2블록을 파고 구멍으로 내려가 아래층 히든 박스를 찾아보세요.'
+        : '2층부터 방향키 1회=1칸 이동, 홀드=연속 이동, 빠른 2연타=땅 파기!';
+
+  const hint =
+    stageNumber === 1
+      ? `입문 1단계 (${W}×${W} · 2층)! 1층 팩맨 파워 모드로 돌파하고 2층 방향키 2연타 굴착 & 테트리스 1줄에 도전하세요!`
+      : `${W}×${W} · ${floors}층 · 벽돌 ${slabThickness}겹! ${deepHint}`;
 
   const rawStage = {
     stageNumber,
     name,
     themeIndex: chapterIndex,
     floorAngles,
+    floorSizes,
+    slabThickness,
     playerStartFacing: 'north',
-    hint: hintByChapter[chapterIndex],
+    hint,
     tetrisTargetLines,
+    wolfStartCharges,
+    guardSpeedRatio,
+    holeDuration,
+    powerDuration,
     hiddenBoxes,
     width: W,
     height,
@@ -1756,24 +1430,23 @@ export function getRawStage3D(stageNumber) {
     1,
     Math.min(TOTAL_IMPLEMENTED_STAGES_3D, parseInt(stageNumber, 10) || 1)
   );
-  if (safeNum <= PROTOTYPE_STAGES_3D.length) {
-    return PROTOTYPE_STAGES_3D[safeNum - 1];
-  }
   return generateProceduralStage3D(safeNum);
 }
 
 /**
  * 3D 문자열 레이어 정의를 게임 엔진이 바로 사용할 수 있는 3차원 격자 배열(grid[y][z][x])과
- * 스폰 좌표 목록, 층별 자동 카메라 프로필(floorProfiles)로 파싱합니다.
+ * 스폰 좌표 목록(금괴·울펜 충전 박스·가드), 층별 프로필(floorProfiles)로 파싱합니다.
  */
 export function parseStage3D(stageNumber) {
   const raw = getRawStage3D(stageNumber);
   const { width, height, depth, layers } = raw;
+  const slabThickness = raw.slabThickness || 1;
 
   const grid = [];
   let playerSpawn = null;
   const guardSpawns = [];
   const goldSpawns = [];
+  const wolfItemSpawns = [];
   const escapeTiles = [];
 
   for (let y = 0; y < height; y += 1) {
@@ -1793,6 +1466,9 @@ export function parseStage3D(stageNumber) {
         } else if (ch === TILE3D.GOLD) {
           goldSpawns.push({ x, y, z });
           rowArr.push(TILE3D.EMPTY);
+        } else if (ch === TILE3D.WOLF_ITEM) {
+          wolfItemSpawns.push({ x, y, z });
+          rowArr.push(TILE3D.EMPTY);
         } else if (ch === TILE3D.ESCAPE_LADDER) {
           escapeTiles.push({ x, y, z });
           rowArr.push(TILE3D.ESCAPE_LADDER);
@@ -1806,7 +1482,7 @@ export function parseStage3D(stageNumber) {
   }
 
   if (!playerSpawn) {
-    playerSpawn = { x: 1, y: 1, z: depth - 2 };
+    playerSpawn = { x: (width - 1) >> 1, y: 1, z: depth - 2 };
   }
 
   const theme =
@@ -1814,7 +1490,12 @@ export function parseStage3D(stageNumber) {
       ? getChapterTheme3DByIndex(raw.themeIndex)
       : getChapterTheme3DForStage(raw.stageNumber);
 
-  const floorProfiles = buildFloorProfiles3D(raw.floorAngles);
+  const floorProfiles = buildFloorProfiles3D(
+    raw.floorAngles,
+    slabThickness,
+    width,
+    raw.floorSizes
+  );
 
   return {
     stageNumber: raw.stageNumber,
@@ -1824,6 +1505,8 @@ export function parseStage3D(stageNumber) {
     width,
     height,
     depth,
+    slabThickness,
+    floorSizes: raw.floorSizes || [width],
     theme,
     floorAngles: raw.floorAngles || [0, 15, 60],
     floorProfiles,
@@ -1832,8 +1515,13 @@ export function parseStage3D(stageNumber) {
     playerSpawn,
     guardSpawns,
     goldSpawns,
+    wolfItemSpawns,
     escapeTiles,
     tetrisTargetLines: raw.tetrisTargetLines || 2,
+    wolfStartCharges: raw.wolfStartCharges ?? 1,
+    guardSpeedRatio: raw.guardSpeedRatio ?? 0.72,
+    holeDuration: raw.holeDuration ?? 5.8,
+    powerDuration: raw.powerDuration ?? 7.0,
     hiddenBoxes: (raw.hiddenBoxes || []).map((hb) => ({
       ...hb,
       warpTarget: { ...hb.warpTarget }

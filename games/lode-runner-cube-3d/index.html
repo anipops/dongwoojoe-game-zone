@@ -108,12 +108,22 @@
           </button>
           <button
             type="button"
+            id="wolf-mode-btn"
+            class="hud-btn wolf-btn is-locked"
+            aria-pressed="false"
+            aria-label="2층 이상 울펜슈타인 3D 특수 모드 발동 (단축키 F)"
+            title="2층 이상 울펜슈타인 3D 특수 모드: 금괴 획득 시 가드 처치 가능! (단축키 F)"
+          >
+            🔫 <span id="wolf-mode-label">울펜 ×1</span>
+          </button>
+          <button
+            type="button"
             id="angle-toggle-btn"
             class="hud-btn"
-            aria-label="카메라 부감 각도 전환 (단축키 V)"
-            title="표준 35° ↔ 탑뷰 60° (V)"
+            aria-label="카메라 부감 각도 4단 전환 15도 30도 45도 60도 (단축키 V)"
+            title="카메라 각도 4단 조정: 15° → 30° → 45° → 60° (V)"
           >
-            🎥 <span id="angle-mode-label">35°</span>
+            🎥 <span id="angle-mode-label">30°</span>
           </button>
           <button
             type="button"
@@ -245,9 +255,10 @@
           <div id="radar-title" class="radar-title">1F 팩맨 미로 레이더 (북↑)</div>
           <canvas id="maze-radar" width="228" height="228"></canvas>
           <div class="radar-legend">
-            <span><i class="dot-player"></i>나(▲화살표)</span>
-            <span><i class="dot-guard"></i>가드(👻유령)</span>
-            <span><i class="dot-gold"></i>금괴(◆)</span>
+            <span><i class="dot-player"></i>나(▲)</span>
+            <span><i class="dot-guard"></i>가드</span>
+            <span><i class="dot-gold"></i>금괴</span>
+            <span><i class="dot-wolf"></i>⚡울펜</span>
             <span><i class="dot-ladder"></i>사다리</span>
           </div>
         </aside>
@@ -256,7 +267,7 @@
         <div id="preview-bar" class="preview-bar" role="region" aria-label="지형 파악 시간">
           <div class="preview-text">
             <span class="preview-pill">🔍 지형 파악 · <strong id="preview-countdown">6초</strong></span>
-            <span class="preview-hint">드래그·Q/E 회전 · V 각도 전환 · 이동키로 1층 미로 바로 출발</span>
+            <span class="preview-hint">드래그·Q/E 회전 · V 각도(15°~60°) · 이동키로 1층 미로 바로 출발</span>
           </div>
           <div class="preview-actions">
             <button type="button" id="preview-extend-btn" class="preview-btn">+5초</button>
@@ -282,10 +293,11 @@
             <button type="button" class="touch-btn dpad-down" data-hold="down" aria-label="뒤로 이동">▼</button>
           </div>
 
-          <!-- 중앙 소형 카메라 오빗 독 -->
-          <div class="mobile-orbit-dock" role="group" aria-label="모바일 큐브 카메라 컨트롤">
+          <!-- 중앙 소형 카메라 오빗 & 울펜 3D 특수 모드 독 -->
+          <div class="mobile-orbit-dock" role="group" aria-label="모바일 큐브 카메라 및 울펜 3D 컨트롤">
             <button type="button" class="dock-btn" data-action="rot-left" aria-label="왼쪽 90도 회전">⟲</button>
-            <button type="button" class="dock-btn" data-action="angle" aria-label="부감 각도 전환">🎥</button>
+            <button type="button" class="dock-btn" data-action="angle" aria-label="부감 각도 4단 전환">🎥</button>
+            <button type="button" class="dock-btn dock-wolf-btn" id="mobile-wolf-btn" data-action="wolf" aria-label="2층 이상 울펜슈타인 3D 특수 모드">🔫</button>
             <button type="button" class="dock-btn" data-action="cutaway" aria-label="자동 투시 전환">👁</button>
             <button type="button" class="dock-btn" data-action="rot-right" aria-label="오른쪽 90도 회전">⟳</button>
           </div>
@@ -450,14 +462,13 @@
         </form>
       </div>
       <ul class="help-list">
-        <li><strong>시작 전 지형 파악:</strong> 스테이지 시작 시 6초 동안 피라미드 전체를 360° 둘러본 뒤 1층 완전 1인칭 미로로 진입합니다. (+5초 연장 / 바로 시작 지원)</li>
-        <li><strong>1층 (0° 완전 1인칭 팩맨 미로):</strong> <kbd>↑</kbd>/<kbd>↓</kbd> (또는 <kbd>W</kbd>/<kbd>S</kbd>)로 <strong>전진·후진</strong>하고, <kbd>←</kbd>/<kbd>→</kbd> (또는 <kbd>A</kbd>/<kbd>D</kbd>)로 <strong>제자리에서 좌·우 90° 회전</strong>합니다. 우측 레이더에서 사다리(초록)를 찾아 <kbd>↑</kbd>로 2층에 올라가세요.</li>
-        <li><strong>층별 자동 카메라 진화:</strong> 3층 피라미드는 <strong>0° → 15° → 60°</strong>, 4층 피라미드는 <strong>0° → 15° → 45° → 60°</strong>로 올라갈수록 시야가 시원하게 열립니다.</li>
-        <li><strong>🔥 1층 전용 팩맨 빨간 파워 모드:</strong> <strong>1층 미로</strong>에서 금괴(금박스)를 먹으면 <strong>6.5초간 빨간 파워 모드</strong>가 발동해 속도 +42% 부스트 및 1층 가드 처치(+200/+400/+800점 콤보)가 가능합니다!</li>
-        <li><strong>2층 이상 정통 3D 로드러너 &amp; 3D 층간 추격 가드 AI:</strong> 2층부터는 바닥의 <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> 홀로그램 표식으로 이동하며, 사다리·로프를 타고 쫓아오는 가드를 <kbd>←</kbd>/<kbd>→</kbd>·<kbd>Space</kbd> 땅 파기 함정에 3.2초간 가둘 수 있습니다. <strong>갇힌 가드의 머리 위를 밟고 안전하게 건너거나</strong>, 벽돌 복원 시 압사(+150점)시켜 보세요!</li>
-        <li><strong>🎁 2·3층 히든 박스 워프 (인베이더 &amp; 갤럭시):</strong> 2층과 3층 바닥에서 보라·금빛으로 은은하게 반짝이는 벽돌을 파면 <strong>히든 박스(?)</strong>가 나타납니다! 획득 후 <strong>2층 스페이스 인베이더</strong> / <strong>3층 갤럭시 편대 슈팅</strong>을 클리어하면 위층으로 바로 공간이동(워프)합니다.</li>
-        <li><strong>🧱 최상층 탈출 테트리스 관문:</strong> 모든 금괴를 모은 뒤 최상층 황금 탈출 사다리(<kbd>S</kbd>) 꼭대기에 올라가면 <strong>테트리스 최종 관문</strong>이 열리며, 목표 줄(2~5줄)을 클리어하면 다음 판으로 넘어갑니다!</li>
-        <li><strong>🏆 5개 챕터 · 100단계 &amp; 자동 저장:</strong> 상단 스테이지 버튼에서 5개 챕터(1~100단계)를 자유롭게 선택하고 레트로 미니게임 3종도 바로 미리보기할 수 있으며, 최고 점수와 클리어 기록이 브라우저에 자동 저장됩니다.</li>
+        <li><strong>🏆 5개 챕터 · 100단계 점진 성장:</strong> Ch1 입문은 부담 없는 <strong>11×11 · 2층 · 벽돌 1겹 · 가드 1명</strong>으로 시작해 Ch5 최종 구역(<strong>31×31 · 4층 · 벽돌 3겹 · 가드 7명</strong>)까지 크기·복잡도·층수가 단계적으로 진화합니다.</li>
+        <li><strong>1층 (0° 완전 1인칭 울펜슈타인×Pac-Man 미로):</strong> <kbd>↑</kbd>/<kbd>↓</kbd> 전진·후진, <kbd>←</kbd>/<kbd>→</kbd> 제자리 좌·우 90° 회전! 1층 금괴를 먹으면 <strong>빨간 파워 모드</strong>가 발동해 속도 +42% 부스트 및 1층 가드 처치(+200/+400/+800 콤보)가 가능합니다.</li>
+        <li><strong>2~4층 방향키 단독 통합 조작 (초간편!):</strong> 2층부터는 <kbd>WASD</kbd> 없이 <strong>방향키(<kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd>)만으로</strong> 모든 조작이 됩니다! <strong>1회 누름 = 정확히 1칸 이동</strong> · <strong>계속 누름 = 연속 이동</strong> · <strong>빠르게 2번 연속 누름 = 해당 방향 땅 파기!</strong> (사다리 칸에서는 <kbd>↑</kbd>/<kbd>↓</kbd> 자동 오름·내림, 급할 때 <kbd>Space</kbd> 앞 파기 보조키 지원)</li>
+        <li><strong>🎥 실시간 4단 카메라 각도 조정:</strong> 2층 이상(및 정찰 화면)에서 <kbd>V</kbd> 키 또는 상단 <strong>🎥 버튼</strong>을 눌러 <strong>15° → 30° → 45° → 60°</strong> 시점을 자유롭게 조절할 수 있으며, <kbd>Q</kbd>/<kbd>E</kbd> 또는 마우스 드래그로 90° 회전합니다.</li>
+        <li><strong>🔫 2~4층 울펜슈타인 3D 특수 모드 &amp; 충전 아이템 박스:</strong> 2층 이상에 올라가면 상단 <strong>🔫 울펜 버튼(<kbd>F</kbd>)</strong>이 활성화됩니다! 발동 시 12초간 2~4층에서도 0° 울펜슈타인 1인칭으로 전환되며, <strong>금괴를 먹으면 빨간 파워 모드가 발동(자동 연장)되어 2~4층 가드도 직접 처치</strong>할 수 있습니다. 챕터마다 기본 횟수가 늘어나고(Ch1 1회 → Ch5 5회), 맵의 <strong>⚡3D WOLF+1 충전 박스</strong>를 먹으면 횟수가 +1 충전됩니다!</li>
+        <li><strong>🧱 1~3겹 다층 벽돌 &amp; 심층 히든 박스 워프 (인베이더·갤럭시):</strong> Ch2부터 층 사이 벽돌이 <strong>2~3겹</strong>으로 두꺼워집니다! 표층에 <strong>▼2 / ▼3</strong> 반짝임 표시가 있는 구역은 <strong>2~3블록을 계단식으로 파고 구멍으로 내려가 아래 벽돌을 다시 파야</strong> 심층 히든 박스(?)가 출현합니다. 인베이더·갤럭시 클리어 시 위층 공간이동(워프)!</li>
+        <li><strong>🪜 3D 층간 추격 가드 &amp; 최상층 테트리스 관문:</strong> 가드를 구멍 함정에 가두고 <strong>머리 위를 밟고 건너거나</strong> 벽돌 복원으로 압사(+150점)시키세요. 모든 금괴 수집 후 최상층 탈출 사다리(<kbd>S</kbd>)에 올라가 <strong>테트리스(1~5줄)</strong>를 통과하면 스테이지 클리어!</li>
       </ul>
       <div class="dialog-footer">
         <form method="dialog">

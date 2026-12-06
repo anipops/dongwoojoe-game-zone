@@ -416,6 +416,176 @@
         duration: 0.08,
         gain: 0.065
       });
+    },
+
+    /** 17. 방향키 2연타 퀵 굴착 — 경쾌한 차징+레이저 발사음 */
+    playDoubleTapDig: function () {
+      playTone({
+        type: 'triangle',
+        startFreq: 680,
+        endFreq: 1320,
+        duration: 0.055,
+        gain: 0.08
+      });
+      playTone({
+        type: 'sawtooth',
+        startFreq: 1120,
+        endFreq: 210,
+        duration: 0.19,
+        delay: 0.035,
+        gain: 0.1
+      });
+      playFilteredNoise({
+        filterType: 'bandpass',
+        startFreq: 2400,
+        endFreq: 480,
+        duration: 0.16,
+        delay: 0.03,
+        gain: 0.085,
+        q: 2.2
+      });
+    },
+
+    /** 18. 2~3단 심층 벽돌 관통 — 깊이에 따라 묵직하고 공명감 있는 크리스탈 파쇄음 */
+    playDeepLayerBreak: function (depth) {
+      var d = Math.max(2, Math.min(3, depth || 2));
+      var baseFreq = d >= 3 ? 280 : 380;
+      playTone({
+        type: 'sawtooth',
+        startFreq: baseFreq * 2.4,
+        endFreq: baseFreq * 0.55,
+        duration: 0.24,
+        gain: 0.11
+      });
+      playTone({
+        type: 'triangle',
+        startFreq: baseFreq * 3.1,
+        endFreq: baseFreq * 4.2,
+        duration: 0.16,
+        delay: 0.06,
+        gain: 0.08
+      });
+    },
+
+    /** 19. 히든 박스 발굴 — 마법 같은 5음 상승 신스 팡파르 */
+    playHiddenReveal: function () {
+      var notes = [587.33, 739.99, 880, 1174.66, 1479.98];
+      notes.forEach(function (f, i) {
+        playTone({
+          type: i % 2 === 0 ? 'triangle' : 'sine',
+          startFreq: f,
+          endFreq: f * 1.03,
+          duration: 0.16,
+          delay: i * 0.055,
+          gain: 0.095
+        });
+      });
+    },
+
+    /** 20. 빨간 파워 모드(RED OVERDRIVE) 돌입 사이렌 */
+    playPowerStart: function () {
+      playTone({
+        type: 'sawtooth',
+        startFreq: 320,
+        endFreq: 960,
+        duration: 0.18,
+        gain: 0.095
+      });
+      playTone({
+        type: 'square',
+        startFreq: 480,
+        endFreq: 1280,
+        duration: 0.2,
+        delay: 0.1,
+        gain: 0.07
+      });
+    },
+
+    /** 21. 파워 모드 가드 포식 — 콤보(1, 2, 3...)가 오를수록 음정이 높아지는 짜릿한 아케이드음 */
+    playPowerEat: function (combo) {
+      var mult = Math.pow(1.16, Math.min(5, Math.max(0, (combo || 1) - 1)));
+      playTone({
+        type: 'square',
+        startFreq: 420 * mult,
+        endFreq: 920 * mult,
+        duration: 0.11,
+        gain: 0.09
+      });
+      playTone({
+        type: 'triangle',
+        startFreq: 780 * mult,
+        endFreq: 1480 * mult,
+        duration: 0.16,
+        delay: 0.07,
+        gain: 0.11
+      });
+    },
+
+    /** 22. 위층 공간이동(워프) 텔레포트 스윕음 */
+    playWarpJump: function () {
+      playTone({
+        type: 'sine',
+        startFreq: 260,
+        endFreq: 1680,
+        duration: 0.34,
+        gain: 0.11
+      });
+      playTone({
+        type: 'triangle',
+        startFreq: 520,
+        endFreq: 2093,
+        duration: 0.28,
+        delay: 0.08,
+        gain: 0.085
+      });
+    },
+
+    /** 23. 새 층 도달 체크포인트 상승 차임 */
+    playFloorUp: function () {
+      playTone({ type: 'sine', startFreq: 523.25, endFreq: 659.25, duration: 0.12, gain: 0.075 });
+      playTone({ type: 'triangle', startFreq: 659.25, endFreq: 987.77, duration: 0.18, delay: 0.07, gain: 0.085 });
+    },
+
+    /** 24. 2~4층 울펜슈타인 3D 특수 모드 발동 사이버 바이저 전개음 */
+    playWolfModeActivate: function () {
+      playTone({
+        type: 'sawtooth',
+        startFreq: 180,
+        endFreq: 720,
+        duration: 0.22,
+        gain: 0.11
+      });
+      playTone({
+        type: 'square',
+        startFreq: 880,
+        endFreq: 440,
+        duration: 0.12,
+        delay: 0.12,
+        gain: 0.07
+      });
+      playTone({
+        type: 'triangle',
+        startFreq: 660,
+        endFreq: 1320,
+        duration: 0.22,
+        delay: 0.2,
+        gain: 0.1
+      });
+    },
+
+    /** 25. 울펜 3D 충전 아이템 박스('W') 획득 에너지 리차지 아르페지오 */
+    playWolfChargePickup: function () {
+      var notes = [659.25, 987.77, 1318.51, 1760.0];
+      notes.forEach(function (f, i) {
+        playTone({
+          type: 'triangle',
+          startFreq: f,
+          endFreq: f * 1.04,
+          duration: 0.13,
+          delay: i * 0.045,
+          gain: 0.095
+        });
+      });
     }
   };
 
